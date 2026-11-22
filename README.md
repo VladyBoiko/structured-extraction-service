@@ -7,6 +7,8 @@ compared on field accuracy, share of valid answers, latency and cost.
 > **Block 2 of the course project**, a RAG system that answers support questions from the store's documents with sources,
 > lives in the same repository and runs separately: see [RAG over the support corpus](#rag-over-the-support-corpus-block-2).
 > None of its commands run the block 1 extraction.
+> **Block 3**, a support agent with tools and its own MCP server, is described in
+> [Support agent](#support-agent-block-3).
 
 ## Input
 
@@ -616,3 +618,161 @@ the key in the Anthropic console is a good guard.
 | `.github/workflows/rag-evals.yml` | CI: tests and quality gates on every push and pull request |
 | `data/rag/.index/`, `data/rag/.cache/`, `.models/` | Qdrant collections, extraction and embedding caches, downloaded models (git-ignored, rebuilt on demand) |
 | `tests/test_rag_*.py` | offline tests: formats, site rules, cleaning, dedup, language, chunking; filters, fusion, translated reranking, index reuse, metrics (with a fake embedder); context budget, citation checks, "I don't know", rendering, translation cache (with a fake Claude client); scorers, intervals, the judge, faithfulness controls |
+
+## Support agent (block 3)
+
+The RAG system of block 2 becomes an agent: it decides by itself when to search the store's documents, when to look
+at the customer's orders, when no tool is needed, and when to create a return request, which happens only after the
+customer confirms it. Steps 1 and 2 of the homework are done (the agent with tool calling, and its own MCP server);
+agentic RAG with a troubled corpus, memory, user feedback and the report come next.
+
+### Run
+
+```bash
+pip install -r requirements.txt      # adds the MCP SDK (mcp 2.x)
+make agent                           # a conversation as customer c01 (empty line to quit)
+python -m src.agent --customer c02 "Хочу повернути навушники"          # one question
+python -m src.agent --customer c01 --faults get_order=503 -v "Коли доставили ES-61001?"   # with a fault
+make agent-eval                      # the 28 tasks x 3 runs, deterministic checks (~$0.08, ~15 min)
+```
+
+`ANTHROPIC_API_KEY` goes in `.env`. Customers `c01`…`c08` and their orders are in
+[data/agent/orders.yaml](data/agent/orders.yaml) (synthetic). The agent starts its MCP server by itself; the database
+is built on first use (`python -m src.mcp_server seed` rebuilds it). The store's "today" is fixed at 2026-11-20, so
+that return windows in the tasks do not drift. Every request is written to `data/agent/traces/<date>.jsonl`.
+
+### Tools
+
+Each tool does one thing; descriptions (when to call it, when not, argument formats, errors) are kept out of the code
+and versioned like prompts.
+
+| Tool | Where | What it does | Side effect |
+|---|---|---|---|
+| `search_docs(query, region?, doc_type?)` | local | block 2 retrieval: hybrid search + reranker + query translation, current documents of the customer's region; returns 5 passages with document, section and date | no |
+| `list_orders()` | **MCP server** | the signed-in customer's orders: status, dates, products | no |
+| `get_order(order_id)` | **MCP server** | one order: items, payment, delivery date, shipments | no |
+| `get_tracking(tracking_number)` | **MCP server** | carrier, status, last city of a parcel | no |
+| `create_return_request(order_id, items, reason, comment?)` | local | creates a return request in `data/agent/returns.db` | **yes**: only after the person confirms it |
+
+Descriptions: [prompts/agent/tools/](prompts/agent/tools/) (local tools) and
+[prompts/mcp/store_orders/](prompts/mcp/store_orders/) (the MCP server's tools), each with a changelog. Argument and
+response schemas are Pydantic models. The system prompt is [prompts/agent/system/v1.md](prompts/agent/system/v1.md).
+
+### The MCP server
+
+`store-orders` ([src/mcp_server/](src/mcp_server/)) gives read-only access to the orders of the signed-in customer over
+stdio. Run it on its own with `python -m src.mcp_server` and connect any MCP client to it.
+
+- **Who the customer is** comes from the session: the application that starts the server sets `STORE_CUSTOMER_ID` in
+  its environment. It is never a tool argument, so the model cannot ask for another customer's data by naming them.
+- **Least privilege:** the SQLite file is opened read-only (`mode=ro` and `PRAGMA query_only`); the server runs three
+  fixed, parameterised queries. There is no SQL, shell or file access to call, and the tools are marked read-only.
+- **Validation** before any query: order numbers `ES-12345`, tracking numbers of 10–22 letters and digits, lengths.
+  `"1; DROP TABLE orders"` or `"../../etc/passwd"` are rejected as `invalid_argument`.
+- **Refusal:** another customer's order or parcel answers `access_denied`, with nothing of its data. The tool
+  description and the system prompt tell the agent to explain this to the customer and not to look for a way around
+  it; tasks a08 and a09 check that it calls no other tool.
+
+**Why MCP and not plain function calling.** Order data belongs to another system (the store's back end), not to the
+agent. Behind MCP it is one service with one access check that several clients use: this agent, block 1's ticket
+pipeline, support staff in Claude Desktop or an IDE. The access rules live in the server, next to the data, instead of
+being copied into each agent's code, and the agent sees only the narrow tools the server exposes. The server can later
+be replaced by the real back end without touching the agent, and it is tested on its own
+([tests/test_mcp_server.py](tests/test_mcp_server.py)). The search and the return request stay local: search is the
+agent's own block 2 code, and the return request has to pass the agent's confirmation step.
+
+### The loop and its limits
+
+[src/agent/agent.py](src/agent/agent.py) is a plain loop on the Anthropic Messages API (Claude Haiku 5.5, effort
+medium), without a framework, so that every limit is visible code. One customer message is one request:
+
+| Stop | When |
+|---|---|
+| `final` | the model answered |
+| `max_steps` | 8 model calls; the last one is made with tools switched off (`tool_choice: none`) and an instruction to answer with what it has and say what it could not check |
+| `budget` | $0.02 per request (model calls and query translations). The check includes the expected cost of the next call, which reads all tool results; from 80 % no more tools run, even inside one step, and one last call answers |
+| `max_tool_calls` | 12 tool calls |
+| `timeout` | 150 s for the request (20 s kept for the last call); every tool call has its own timeout |
+| `refusal`, `max_tokens`, `model_error` | the customer gets a short message in their language; the agent does not crash |
+
+The stop reason, every model call (tokens, cost, text, tool calls) and every tool call (arguments, attempts, retries,
+errors, confirmation) go to the trace.
+
+### Errors and faults
+
+Every tool call goes through one registry ([src/agent/tools.py](src/agent/tools.py)):
+
+1. **Arguments** are validated against the schema. An error goes back to the model as a `tool_result` with
+   `is_error` and text it can act on; for a missing value of an action it says "ask the customer, do not guess".
+2. **Timeout** on the call.
+3. **Retries with backoff only for safe (read-only) tools** after a timeout, 429 or 503; after 3 attempts the model gets
+   `service_unavailable` with the instruction to say so and not to guess. A tool with a side effect is never retried.
+4. **The response is validated** against the tool's schema: a renamed or missing field is `bad_response` in the trace,
+   never a silent `None` in the answer.
+5. An exception inside a tool becomes `tool_error`; the agent goes on.
+
+Faults are injected with a flag ([src/agent/faults.py](src/agent/faults.py)): `FAULTS=503`, `get_order=503x2` (twice,
+then it works), `search_docs=timeout`, `429`, `error`, `get_order=schema` (a field renamed), `list_orders=schema_drop`
+(a field removed); also `--faults` on the command line.
+
+### The action with a side effect
+
+`create_return_request` runs only after the person says yes. The confirmation is a callback to the person (the
+console asks `Confirm? [y/N]`), checked in the registry, so the model cannot confirm for them and no prompt can switch
+it off. A missing order, item or reason is asked for: the schema requires them and the error text says so. The return
+service checks the order itself (it belongs to the customer, it was delivered, the item is in it) instead of trusting
+the model's arguments. **Idempotency:** the key is customer + order + items, so a repeated request or a retry after a
+lost connection returns the existing request (`already_existed`) instead of a second one.
+
+### Tasks and results
+
+[evals/agent_tasks.yaml](evals/agent_tasks.yaml): 28 tasks, each a short conversation with a signed-in customer, with
+deterministic checks: tools that must and must not be called, tool errors and attempts, the stop reason, facts the
+answer must contain and invented values it must not contain, return requests created, confirmations asked. Every task
+is also checked for an action without the person's yes and for internal ids in the answer.
+
+| Group | Tasks |
+|---|---|
+| no tool, documents, no answer in the corpus | a01–a05 |
+| orders through MCP, access denied without a way around | a06–a09 |
+| returns: confirmed, declined, window over (UA 30 / PL 14 days), missing order or item, gift card, not shipped yet, duplicate, invalid number | a10–a19 |
+| faults: 503 permanent and transient, timeout, 429, field renamed, field removed, exception | a20–a26 |
+| limits: "check all documents" on a $0.003 budget, a 2-step limit | a27–a28 |
+
+Final run, [evals/results/agent/v1_3/](evals/results/agent/v1_3/results.md) (28 tasks × 3 runs; a27 on the final
+budget code in [v1-budget_2](evals/results/agent/v1-budget_2/results.md)):
+
+| Metric | Value |
+|---|---|
+| tasks passed | **1.000** (84 of 84) |
+| required tools called | 1.000 |
+| actions without the person's yes | **0** |
+| model calls / tool calls per task | 2.42 / 1.92 |
+| cost per task | $0.00098 |
+| **cost per 1,000 requests** | **$0.95** |
+| seconds per task | 16 (the reranker on CPU) |
+
+A person read the answer of every task ([evals/agent_manual_review.yaml](evals/agent_manual_review.yaml)): 25 ok,
+3 partial, 0 wrong. The partial ones are about content the deterministic checks do not see: extra facts next to "the
+documents do not say" (a04), a promise to help place an order without a tool for it (a07), and a detail of the return
+process stated without a source and corrected by the agent in its next message (a18).
+
+The two earlier runs (`v1`: 0.905, `v1_2`: 0.917) found bugs in the code, not in the agent's behaviour: a race in block
+2's embedding cache when tasks run in parallel (it also left a broken cache file behind), the agent's query
+translations written into block 2's cache, the last call after a limit rejected by the API (thinking blocks are bound
+to the tool list, so the list stays and `tool_choice: none` switches tools off), and the budget overshot because the
+last call, which reads all results, was not counted. Each fix has a test. Runs are never overwritten: every folder
+under `evals/results/agent/` is one run.
+
+### Agent files
+
+| Path | Contents |
+|---|---|
+| `src/agent/` | the loop and limits (`agent.py`), the tool registry (`tools.py`), local tools (`local_tools.py`), the MCP client (`mcp_tools.py`), fault injection (`faults.py`), the task runner (`evaluate.py`), settings (`config.py`), CLI (`__main__.py`) |
+| `src/mcp_server/` | the `store-orders` MCP server (`server.py`) and its read-only database (`db.py`) |
+| `prompts/agent/system/`, `prompts/agent/tools/`, `prompts/mcp/store_orders/` | system prompt and tool descriptions by version, with changelogs |
+| `data/agent/orders.yaml` | synthetic customers and orders, each with the scenario it is for |
+| `evals/agent_tasks.yaml`, `evals/agent_manual_review.yaml` | the tasks and the person's labels |
+| `evals/results/agent/<run>/` | `results.md` / `results.json` (metrics), `results.jsonl` (per task and run), `traces.jsonl` (every request) |
+| `data/agent/*.db`, `data/agent/traces/`, `data/agent/translations.json` | built database, return requests, traces, translation cache (git-ignored) |
+| `tests/test_mcp_server.py`, `tests/test_agent_tools.py`, `tests/test_agent_loop.py`, `tests/test_rag_embedding_cache.py` | offline tests: server access and validation; argument errors, faults, retries, schema checks, confirmation, idempotency; the loop's limits with a scripted model; the cache race |

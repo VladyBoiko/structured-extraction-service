@@ -6,6 +6,7 @@ whose text changed; switching models never mixes vectors of two models.
 
 import hashlib
 import json
+import threading
 from dataclasses import dataclass
 
 import numpy as np
@@ -40,22 +41,37 @@ class EmbeddingCache:
         self.keys_file = EMBED_CACHE / f"{model_key}.keys.json"
         self.index: dict[str, int] = {}
         self.vectors = np.zeros((0, 0), dtype=np.float32)
+        self.lock = threading.RLock()
         if self.npy.exists() and self.keys_file.exists():
-            self.vectors = np.load(self.npy)
-            self.index = {k: i for i, k in enumerate(json.loads(self.keys_file.read_text()))}
+            vectors = np.load(self.npy)
+            keys = json.loads(self.keys_file.read_text())
+            if len(keys) == len(set(keys)) == vectors.shape[0]:
+                self.vectors, self.index = vectors, {k: i for i, k in enumerate(keys)}
+            else:   # written by a racing writer before the lock: a key may point at another text's vector
+                print(f"embedding cache {self.npy.name}: {len(keys)} keys for {vectors.shape[0]} vectors; "
+                      f"starting empty (kept as .broken)")
+                for p in (self.npy, self.keys_file):
+                    p.replace(p.with_name(p.name + ".broken"))
 
     def get(self, key: str) -> np.ndarray | None:
-        i = self.index.get(key)
-        return None if i is None else self.vectors[i]
+        with self.lock:   # read index and matrix together: add() changes both
+            i = self.index.get(key)
+            return None if i is None else self.vectors[i]
 
     def add(self, keys: list[str], vectors: np.ndarray) -> None:
-        start = len(self.index)
-        self.vectors = vectors if start == 0 else np.vstack([self.vectors, vectors])
-        for j, k in enumerate(keys):
-            self.index[k] = start + j
-        EMBED_CACHE.mkdir(parents=True, exist_ok=True)
-        np.save(self.npy, self.vectors)
-        self.keys_file.write_text(json.dumps(list(self.index)))
+        """Thread-safe: the block 3 agent searches from several threads (a race here gave 'index out of bounds')."""
+        with self.lock:
+            keys_vecs = [(k, v) for k, v in zip(keys, vectors) if k not in self.index]   # another thread may have
+            if not keys_vecs:                                                           # added them meanwhile
+                return
+            start = len(self.index)
+            new = np.stack([v for _, v in keys_vecs])
+            self.vectors = new if start == 0 else np.vstack([self.vectors, new])
+            for j, (k, _) in enumerate(keys_vecs):
+                self.index[k] = start + j
+            EMBED_CACHE.mkdir(parents=True, exist_ok=True)
+            np.save(self.npy, self.vectors)
+            self.keys_file.write_text(json.dumps(list(self.index)))
 
 
 class Embedder:

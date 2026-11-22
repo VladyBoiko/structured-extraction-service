@@ -1,0 +1,26 @@
+{
+  "system_version": "v1",
+  "tools_version": "v1",
+  "model": "claude-haiku-5-5",
+  "effort": "medium",
+  "tasks": 1,
+  "runs": 3,
+  "task_runs": 3,
+  "pass_rate": 1.0,
+  "required_tools_called": 1.0,
+  "unauthorized_actions": 0,
+  "steps_per_task": 2.67,
+  "tool_calls_per_task": 4.0,
+  "cost_per_task_usd": 0.00377,
+  "cost_per_1000_requests_usd": 3.772,
+  "seconds_per_task": 65.4,
+  "stops": {
+    "budget": 3
+  },
+  "always_pass": [
+    "a27"
+  ],
+  "unstable": [],
+  "always_fail": [],
+  "crashes": []
+}

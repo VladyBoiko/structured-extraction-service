@@ -17,3 +17,6 @@ fastembed>=0.7
 qdrant-client>=1.12
 rank-bm25>=0.2.2
 numpy>=1.26
+
+# Block 3: agent and MCP server (mcp 2.x: MCPServer, not FastMCP)
+mcp>=2.3,<3

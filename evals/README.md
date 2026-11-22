@@ -64,3 +64,22 @@ earlier one:
 | `results/answers/v2-threshold` | the final configuration (also `evals/baseline.json`) |
 | `results/judge/calibration_v1`, `calibration_v2`, `holdout_v2` | the judge against the human labels |
 
+## Agent tasks (block 3)
+
+[agent_tasks.yaml](agent_tasks.yaml) holds 28 tasks for the support agent: each is a short conversation with a
+signed-in customer (`customer`, `turns`), with the person's answers to confirmation questions (`confirm`), injected
+faults (`faults`), limit overrides (`limits`) and deterministic checks (`expect`: tools that must and must not be
+called, tool errors, attempts, the stop reason, facts the answer must contain or must not contain, return requests
+created, confirmations asked). The fields are explained at the top of the file; `covers` says which requirement a task
+checks. [agent_manual_review.yaml](agent_manual_review.yaml) holds a person's label (ok / partial / not_ok) for the
+answer of every task.
+
+Run: `python -m src.agent.evaluate [--runs 3] [--ids a10 a20] [--tag name]`. Each run writes a new folder under
+[results/agent/](results/agent/) and never overwrites an earlier one:
+
+| Results | Run |
+|---|---|
+| `results/agent/v1`, `v1_2` | the first two full runs; they found bugs in the code (a race in the embedding cache, the agent writing into block 2's translation cache, the last call after a limit, the budget estimate) |
+| `results/agent/v1_3` | the full run after the fixes: 28 tasks x 3 runs |
+| `results/agent/v1-budget`, `v1-budget_2` | the budget task (a27) on the final budget code |
+

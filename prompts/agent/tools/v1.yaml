@@ -1,0 +1,39 @@
+# Descriptions of the agent's local tools (the MCP tools describe themselves: prompts/mcp/store_orders/).
+# The model reads them to decide when to call a tool; changes are listed in CHANGELOG.md next to this file.
+
+search_docs:
+  description: >-
+    Search ElectroStore's documents: store policies (returns, delivery, payment, warranty), FAQs, product pages,
+    manuals and spec sheets, and consumer law (Ukraine, Germany, EU). Returns up to 5 passages, each with its
+    source_id, document title, section, version date and region; cite the document and section of every fact you
+    take from them.
+    Use it for any question about store rules, products or consumer rights. Do not use it for the customer's own
+    orders (use the order tools) or for small talk.
+    If the passages do not answer the question, you may search again once or twice with different words or another
+    language; if they still do not, say that the documents do not cover it.
+  args:
+    query: >-
+      What to look for, as a short question or key words, in the customer's language or another one
+      ("return window headphones Ukraine", "Rücksendekosten Österreich").
+    region: >-
+      The customer's region, to keep the rules of that region: UA (Ukraine), DACH (Germany, Austria, Switzerland) or
+      INTL (other countries). Leave it out for product questions that do not depend on the region.
+    doc_type: >-
+      Only one kind of document: policy, faq, product_page, manual, spec_sheet, law, service. Usually leave it out.
+
+create_return_request:
+  description: >-
+    Create a return request for items of the customer's delivered order. This changes the store's records, so it
+    runs only after the customer confirms it in a separate confirmation step; you do not confirm it yourself.
+    Before calling: check the order (get_order) and the return rules of the customer's region (search_docs), and make
+    sure you know the order number, the items and the reason. If any of them is unknown, ask the customer; never
+    guess them.
+    Calling it twice for the same items of the same order does not create a second request: the existing one is
+    returned.
+    Returns the request number (RMA-...) and its status.
+  args:
+    order_id: "Order number in the format ES-12345."
+    items: "The products to return, by SKU or by name exactly as in the order (get_order)."
+    reason: >-
+      Why: changed_mind, defective, wrong_item, damaged_in_delivery or other.
+    comment: "Optional details from the customer (up to 500 characters)."

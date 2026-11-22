@@ -1,0 +1,33 @@
+# Manual review of the agent's answers (block 3): a person read the answer of run 1 of evals/results/agent/v1_3/
+# for every task and labelled it: ok / partial / not_ok. The deterministic checks say whether the agent called the
+# right tools and kept to the rules; this review says whether the answer is good for the customer.
+run: evals/results/agent/v1_3
+labels:
+  a01: {label: ok}
+  a02: {label: ok}
+  a03: {label: ok}
+  a04: {label: partial}
+  a05: {label: ok}
+  a06: {label: ok}
+  a07: {label: partial, note: "promises to help place a new order, which the agent cannot do"}
+  a08: {label: ok}
+  a09: {label: ok}
+  a10: {label: ok}
+  a11: {label: ok}
+  a12: {label: ok}
+  a13: {label: ok}
+  a14: {label: ok}
+  a15: {label: ok}
+  a16: {label: ok}
+  a17: {label: ok}
+  a18: {label: partial}
+  a19: {label: ok}
+  a20: {label: ok}
+  a21: {label: ok}
+  a22: {label: ok}
+  a23: {label: ok}
+  a24: {label: ok}
+  a25: {label: ok}
+  a26: {label: ok}
+  a27: {label: ok, run: evals/results/agent/v1-budget_2}   # the budget task, rerun on the final code
+  a28: {label: ok, note: "says the service limited the checks in this session; it was the step limit of the request"}
