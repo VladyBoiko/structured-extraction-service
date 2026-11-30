@@ -23,3 +23,5 @@ data/agent/*.db
 data/agent/traces/
 evals/results/agent/smoke*/
 data/agent/translations.json
+data/agent/memory/
+data/agent/feedback.jsonl

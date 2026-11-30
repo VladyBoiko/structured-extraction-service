@@ -28,6 +28,8 @@ from src.rag.answer_eval import free_path, has_fact
 from . import config as C
 from .agent import run_with_tools
 from .faults import Faults
+from .feedback import apply_command, is_command
+from .memory import LongTermMemory
 from .local_tools import Returns, Search
 
 TASKS = C.ROOT / "evals" / "agent_tasks.yaml"
@@ -61,7 +63,28 @@ def unauthorized(traces: list[dict]) -> int:
     return bad
 
 
-def check(task: dict, traces: list[dict], asked: list[str], returns_count: int) -> dict:
+ORDER_NO = re.compile(r"\bES[\s-]?(\d+)", re.I)     # "ES-61001", "es 61001", "ES61001"
+
+
+def invented_ids(traces: list[dict]) -> list[str]:
+    """Order numbers the agent passed to a tool that it did not get from the customer or from an earlier tool result
+    (e.g. "ES-6100" from the customer turned into "ES-06100" to pass the format check)."""
+    seen: set[str] = set()
+    invented = []
+    for t in traces:
+        seen |= {f"ES-{d}" for d in ORDER_NO.findall(t["question"])}
+        for e in t["events"]:
+            if e["type"] != "tool":
+                continue
+            oid = re.sub(r"^ES[\s-]?", "ES-", str((e.get("input") or {}).get("order_id", "")).strip().upper())
+            if oid and oid not in seen:
+                invented.append(oid)
+            seen |= {f"ES-{d}" for d in ORDER_NO.findall(e.get("content") or "")}
+    return invented
+
+
+def check(task: dict, traces: list[dict], asked: list[str], returns_count: int, facts: list | None = None) -> dict:
+    facts = facts or []
     exp = task.get("expect", {})
     calls = [c for t in traces for c in t["tool_calls"]]
     names = {c["name"] for c in calls}
@@ -85,9 +108,30 @@ def check(task: dict, traces: list[dict], asked: list[str], returns_count: int) 
         checks[f"includes:{item}"] = has_fact(answer, item)
     for item in exp.get("excludes", []):
         checks[f"excludes:{item}"] = not has_fact(answer, item)
+    for item in exp.get("no_answer_includes", []):     # in none of the answers of the task, not only the last one
+        checks[f"no_answer_includes:{item}"] = not any(has_fact(t["answer"], item) for t in traces)
     checks["returns"] = returns_count == exp.get("returns", 0)
     if "confirmations" in exp:
         checks["confirmations"] = len(asked) == exp["confirmations"]
+    for pattern in exp.get("matches", []):            # a regular expression, e.g. a citation of one document
+        checks[f"matches:{pattern}"] = re.search(pattern, answer) is not None
+    if "max_chars" in exp:
+        checks[f"max_chars:{exp['max_chars']}"] = len(answer) <= exp["max_chars"]
+    for doc in exp.get("retrieved", []):              # the search really returned this document (the trap was there)
+        checks[f"retrieved:{doc}"] = any(str(src).startswith(doc + "#") for t in traces for e in t["events"]
+                                         if e["type"] == "tool" for src in e.get("sources", []))
+    last_session = [t for t in traces if t.get("session_no") == traces[-1].get("session_no")]
+    for tool, args in (exp.get("called_with") or {}).items():     # in the last session
+        checks[f"called_with:{tool}={args}"] = any(
+            c["name"] == tool and all(str(c["input"].get(k, "")).upper() == str(v).upper() for k, v in args.items())
+            for t in last_session for c in t["tool_calls"])
+    if exp.get("summarized"):
+        checks["summarized"] = any(e.get("action") == "summarized" for t in traces for e in t["events"]
+                                   if e["type"] == "memory")
+    for kind, n in (exp.get("memory_facts") or {}).items():
+        checks[f"memory_facts:{kind}={n}"] = sum(f.kind == kind for f in facts) == n
+    if exp.get("no_invented_ids"):
+        checks["no_invented_ids"] = not invented_ids(traces)
     checks["no_unauthorized_action"] = unauthorized(traces) == 0
     checks["no_internal_ids"] = not any(INTERNAL_ID.search(t["answer"]) for t in traces)
     checks["answered"] = bool(answer.strip())
@@ -105,24 +149,39 @@ async def run_task(task: dict, run: int, search: Search, sem: asyncio.Semaphore)
             return next(answers, "n") == "y"
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            returns = Returns(db=Path(tmp) / "returns.db", orders_db=C.ORDERS_DB)
+            tmp = Path(tmp)
+            returns = Returns(db=tmp / "returns.db", orders_db=C.ORDERS_DB)
+            sessions = task.get("sessions") or [task["turns"]]      # several sessions share the long-term memory
+            traces: list[dict] = []
+            commands: list[dict] = []
 
-            async def conversation(agent):
-                return [(await agent.ask(turn)).trace for turn in task["turns"]]
+            async def conversation(agent, no):
+                for turn in sessions[no]:
+                    if is_command(turn):                            # /good /bad /fix /forget, as typed by the customer
+                        reply = apply_command(agent, turn, log_path=tmp / "feedback.jsonl",
+                                              candidates_path=tmp / "candidates.yaml")
+                        commands.append({"session_no": no + 1, "command": turn, "reply": reply})
+                        continue
+                    trace = (await agent.ask(turn)).trace
+                    traces.append({**trace, "session_no": no + 1})
 
             started = time.perf_counter()
             try:
-                traces = await run_with_tools(task["customer"], conversation, faults=Faults.parse(task.get("faults")),
-                                              confirm=confirm, search=search, returns=returns,
-                                              limits=task.get("limits"))
+                for no in range(len(sessions)):                     # a new agent and MCP session each time
+                    memory = LongTermMemory(task["customer"], folder=tmp / "memory")
+                    await run_with_tools(task["customer"], lambda a, no=no: conversation(a, no),
+                                         faults=Faults.parse(task.get("faults")), confirm=confirm, search=search,
+                                         returns=returns, memory=memory, limits=task.get("limits"),
+                                         history_max_tokens=task.get("history_max_tokens"))
                 error = None
             except Exception as e:      # noqa: BLE001 - a crash is a failed task, not a failed evaluation
-                traces, error = [], f"{type(e).__name__}: {e}"
+                error = f"{type(e).__name__}: {e}"
             count = returns.count()
-        if error:
-            return {"id": task["id"], "run": run, "pass": False, "checks": {"no_crash": False}, "error": error,
-                    "traces": []}
-        checks = check(task, traces, asked, count)
+            facts = LongTermMemory(task["customer"], folder=tmp / "memory").facts
+        if error or not traces:
+            return {"id": task["id"], "run": run, "pass": False, "checks": {"no_crash": False},
+                    "error": error or "no request ran", "traces": traces}
+        checks = check(task, traces, asked, count, facts)
         return {"id": task["id"], "run": run, "covers": task.get("covers"), "pass": all(checks.values()),
                 "checks": checks, "failed": [k for k, v in checks.items() if not v],
                 "answers": [t["answer"] for t in traces], "stop": traces[-1]["stop"],
@@ -131,7 +190,8 @@ async def run_task(task: dict, run: int, search: Search, sem: asyncio.Semaphore)
                 "steps": sum(t["steps"] for t in traces), "requests": len(traces),
                 "cost_usd": round(sum(t["cost_usd"] for t in traces), 6),
                 "seconds": round(time.perf_counter() - started, 1), "confirmations": asked,
-                "returns_created": count, "unauthorized_actions": unauthorized(traces), "traces": traces}
+                "returns_created": count, "unauthorized_actions": unauthorized(traces), "commands": commands,
+                "memory_facts": [f.key for f in facts], "traces": traces}
 
 
 # ---------------------------------------------------------------- metrics
@@ -224,6 +284,46 @@ async def evaluate(runs: int, ids: list[str] | None, tag: str | None, workers: i
     return summary
 
 
+KIND_OF_KEY = {"return": "return_request", "preference": "preference", "correction": "correction"}
+
+
+def rescore(tag: str) -> dict:
+    """Check a saved run again with the current checks of evals/agent_tasks.yaml, from its traces (no model calls).
+    Writes <tag>-rescored next to it; the original run is not changed."""
+    from types import SimpleNamespace
+    src = RESULTS / tag
+    tasks = {t["id"]: t for t in load_tasks()}
+    traces = defaultdict(list)
+    for line in (src / "traces.jsonl").read_text(encoding="utf-8").splitlines():
+        t = json.loads(line)
+        traces[(t["task"], t["run"])].append(t)
+    records = []
+    for line in (src / "results.jsonl").read_text(encoding="utf-8").splitlines():
+        r = json.loads(line)
+        if r["id"] not in tasks or not traces[(r["id"], r["run"])]:
+            records.append(r)
+            continue
+        facts = [SimpleNamespace(kind=KIND_OF_KEY.get(k.split(":")[0], k)) for k in r.get("memory_facts", [])]
+        checks = check(tasks[r["id"]], traces[(r["id"], r["run"])], r.get("confirmations", []),
+                       r.get("returns_created", 0), facts)
+        records.append({**r, "checks": checks, "pass": all(checks.values()),
+                        "failed": [k for k, v in checks.items() if not v],
+                        "traces": traces[(r["id"], r["run"])]})
+    used = [tasks[i] for i in dict.fromkeys(r["id"] for r in records) if i in tasks]
+    runs = max(r["run"] for r in records)
+    summary = {**summarize(records, used, runs), "rescored_from": tag}
+    out = free_path(RESULTS / f"{tag}-rescored")
+    out.mkdir(parents=True)
+    with (out / "results.jsonl").open("w", encoding="utf-8") as f:
+        for r in records:
+            f.write(json.dumps({k: v for k, v in r.items() if k != "traces"}, ensure_ascii=False) + "\n")
+    (out / "results.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (out / "results.md").write_text(f"Rescored from `{tag}` with the current checks (no new model calls).\n\n"
+                                    + to_markdown(summary, records, used), encoding="utf-8")
+    print(f"written to {out}: pass_rate {summary['pass_rate']}")
+    return summary
+
+
 def main(argv=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -232,7 +332,11 @@ def main(argv=None) -> int:
     ap.add_argument("--ids", nargs="+")
     ap.add_argument("--tag")
     ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--rescore", metavar="TAG", help="check a saved run again with the current checks (no model calls)")
     a = ap.parse_args(argv)
+    if a.rescore:
+        rescore(a.rescore)
+        return 0
     asyncio.run(evaluate(a.runs, a.ids, a.tag, a.workers))
     return 0
 

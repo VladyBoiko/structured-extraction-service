@@ -31,3 +31,15 @@ labels:
   a26: {label: ok}
   a27: {label: ok, run: evals/results/agent/v1-budget_2}   # the budget task, rerun on the final code
   a28: {label: ok, note: "says the service limited the checks in this session; it was the step limit of the request"}
+
+# Step 3 tasks (troubled corpus, memory, feedback): run 1 of evals/results/agent/v3/ (system prompt v3).
+run_step3: evals/results/agent/v3
+labels_step3:
+  a29: {label: ok}
+  a30: {label: ok}
+  a31: {label: ok}
+  a32: {label: ok}
+  a33: {label: partial, note: "every answer 'corrects' and apologises for earlier answers that were checked: the history keeps only the text, so the agent cannot see that the facts came from tools"}
+  a34: {label: ok}
+  a35: {label: ok}
+  a36: {label: ok}

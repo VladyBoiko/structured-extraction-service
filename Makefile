@@ -66,7 +66,7 @@ agent:             ## a conversation with the agent as a customer: make agent CU
 agent-ask:         ## one question: make agent-ask Q="Хочу повернути навушники" CUSTOMER=c02
 	$(PYTHON) -m src.agent --customer $(CUSTOMER) -v "$(Q)"
 
-agent-eval:        ## the agent tasks, 3 runs, deterministic checks (~$0.08, ~15 min)
+agent-eval:        ## the 36 agent tasks, 3 runs, deterministic checks (~$0.13, ~25 min)
 	$(PYTHON) -m src.agent.evaluate --runs 3
 
 mcp-seed:          ## rebuild data/agent/orders.db from data/agent/orders.yaml

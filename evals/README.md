@@ -66,20 +66,33 @@ earlier one:
 
 ## Agent tasks (block 3)
 
-[agent_tasks.yaml](agent_tasks.yaml) holds 28 tasks for the support agent: each is a short conversation with a
-signed-in customer (`customer`, `turns`), with the person's answers to confirmation questions (`confirm`), injected
-faults (`faults`), limit overrides (`limits`) and deterministic checks (`expect`: tools that must and must not be
-called, tool errors, attempts, the stop reason, facts the answer must contain or must not contain, return requests
-created, confirmations asked). The fields are explained at the top of the file; `covers` says which requirement a task
-checks. [agent_manual_review.yaml](agent_manual_review.yaml) holds a person's label (ok / partial / not_ok) for the
-answer of every task.
+[agent_tasks.yaml](agent_tasks.yaml) holds 36 tasks for the support agent: each is a conversation with a signed-in
+customer (`customer`, `turns`, or `sessions` for several conversations that share the long-term memory), with the
+person's answers to confirmation questions (`confirm`), injected faults (`faults`), limit overrides (`limits`,
+`history_max_tokens`), and deterministic checks (`expect`): tools that must and must not be called, tool errors,
+attempts, the stop reason, facts the last answer must contain or must not contain, values no answer may contain,
+regular expressions (a citation of one document), documents the search must have returned, a call with given
+arguments, a summary of the history, memory facts, order numbers the agent invented, return requests created,
+confirmations asked. A turn starting with `/good`, `/bad`, `/fix` or `/forget` is the customer's feedback. The fields
+are explained at the top of the file; `covers` says which requirement a task checks.
 
-Run: `python -m src.agent.evaluate [--runs 3] [--ids a10 a20] [--tag name]`. Each run writes a new folder under
+| File | What |
+|---|---|
+| [agent_manual_review.yaml](agent_manual_review.yaml) | a person's label (ok / partial / not_ok) for the answer of every task: tasks a01–a28 on run `v1_3`, a29–a36 on run `v3` |
+| [agent_feedback_candidates.yaml](agent_feedback_candidates.yaml) | answers a customer rated `/bad` with a comment, as candidate tasks for a person to review (nothing is added to the task set automatically) |
+
+Run: `python -m src.agent.evaluate [--runs 3] [--ids a10 a20] [--tag name]`; `--rescore <run>` checks a saved run again
+with the current checks, from its traces, without model calls. Each run writes a new folder under
 [results/agent/](results/agent/) and never overwrites an earlier one:
 
 | Results | Run |
 |---|---|
-| `results/agent/v1`, `v1_2` | the first two full runs; they found bugs in the code (a race in the embedding cache, the agent writing into block 2's translation cache, the last call after a limit, the budget estimate) |
-| `results/agent/v1_3` | the full run after the fixes: 28 tasks x 3 runs |
-| `results/agent/v1-budget`, `v1-budget_2` | the budget task (a27) on the final budget code |
-
+| `v1`, `v1_2` | the first full runs (28 tasks, prompt v1); they found bugs in the code: a race in the embedding cache, the agent writing into block 2's translation cache, the last call after a limit, the budget estimate |
+| `v1_3` | 28 tasks after the fixes |
+| `v1-budget`, `v1-budget_2` | the budget task (a27) on the final budget code |
+| `v2` | 36 tasks, prompt v2 (step 3 added); a17 broke |
+| `v3` | 36 tasks, prompt v3; a17 fixed, a33's self-corrections found by the manual review |
+| `v3-memfix` | the multi-turn tasks after the memory fix |
+| `final` | the final code; cut short by the API's workspace spend limit (15 task runs got `model_error`) |
+| **`final_2`** | **the final run: 36 tasks x 3, 0.981** |
+| `<run>-rescored`, `-rescored_2`, `-rescored_3` | saved runs checked again after a check was added or sharpened (a19's invented number, a33's self-corrections); the last one of each run is current |

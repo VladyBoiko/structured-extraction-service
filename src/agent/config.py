@@ -9,7 +9,7 @@ MODEL = "claude-haiku-5-5"
 EFFORT = "medium"
 MAX_TOKENS = 4096                      # per model response
 SYSTEM_DIR = ROOT / "prompts" / "agent" / "system"   # v1.md ... + CHANGELOG.md
-SYSTEM_VERSION = "v1"
+SYSTEM_VERSION = "v3"   # v1 -> v2 -> v3: prompts/agent/system/CHANGELOG.md
 PRICE_PER_MTOK = {"claude-haiku-5-5": (0.10, 0.50)}  # USD per million input / output tokens
 
 # Limits of one request (one customer message). When a soft limit is reached the agent makes one last call without
@@ -23,6 +23,17 @@ CHARS_PER_TOKEN = 2                    # to estimate the next call from tool res
 REQUEST_TIMEOUT = 150.0                # seconds for the whole request
 FINAL_CALL_RESERVE = 20.0              # seconds kept for the last call without tools
 TRACES_DIR = ROOT / "data" / "agent" / "traces"   # one JSON line per request
+# ---------------------------------------------------------------- memory (src/agent/memory.py)
+HISTORY_MAX_TOKENS = 3000              # short-term: past this, older turns are folded into a summary
+HISTORY_KEEP_TURNS = 2                 # ... except the last turns, kept word for word
+MEMORY_PROMPT_DIR = ROOT / "prompts" / "agent" / "memory"
+MEMORY_PROMPT_VERSION = "v1"
+MEMORY_DIR = ROOT / "data" / "agent" / "memory"    # long-term: one JSON file per customer (git-ignored)
+MEMORY_TTL_DAYS = {"return_request": 30, "correction": 90, "preference": 180}
+MAX_FACTS = 20
+# ---------------------------------------------------------------- user feedback (src/agent/feedback.py)
+FEEDBACK_LOG = ROOT / "data" / "agent" / "feedback.jsonl"                    # every /good /bad /fix (git-ignored)
+FEEDBACK_CANDIDATES = ROOT / "evals" / "agent_feedback_candidates.yaml"      # /bad with a comment: candidate tasks
 # Query translations of the agent's searches: its own cache, not block 2's evals/translations.json
 TRANSLATION_CACHE = ROOT / "data" / "agent" / "translations.json"
 

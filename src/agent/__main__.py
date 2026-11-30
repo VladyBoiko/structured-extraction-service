@@ -4,6 +4,9 @@
     python -m src.agent --customer c01                                       a conversation (empty line to quit)
     FAULTS=get_order=503 python -m src.agent --customer c01 "..."           with an injected fault (or --faults)
 
+In a conversation, after an answer: /good, /bad [comment], /fix <correction> rate or correct it (src/agent/feedback.py);
+/forget clears what the agent remembers about the customer.
+
 Actions with a side effect (a return request) are confirmed here, by the person at the console. Every request is
 written to data/agent/traces/<date>.jsonl.
 """
@@ -16,6 +19,7 @@ import sys
 from . import config as C
 from .agent import run_with_tools
 from .faults import Faults
+from .feedback import apply_command, is_command
 
 
 async def console_confirm(question: str, args: dict) -> bool:
@@ -40,6 +44,8 @@ def show(res, verbose: bool) -> None:
 def main(argv=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stdin, "reconfigure"):     # a piped conversation on Windows is not read as UTF-8 otherwise
+        sys.stdin.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(prog="python -m src.agent", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("question", nargs="?", help="one question; without it, a conversation")
@@ -53,6 +59,8 @@ def main(argv=None) -> int:
     async def session(agent):
         print(f"customer {agent.customer.customer_id} ({agent.customer.region}, {agent.customer.language})"
               + (f", faults: {args.faults or 'FAULTS env'}" if faults else ""))
+        if agent.memory and agent.memory.facts:
+            print(f"remembered from earlier conversations:\n{agent.memory.as_text()}")
         if args.question:
             show(await agent.ask(args.question), args.verbose)
             return
@@ -60,6 +68,9 @@ def main(argv=None) -> int:
             q = (await asyncio.to_thread(input, "\nyou> ")).strip()
             if not q:
                 return
+            if is_command(q):             # /good, /bad [comment], /fix <correction>, /forget
+                print(apply_command(agent, q))
+                continue
             show(await agent.ask(q), args.verbose)
 
     asyncio.run(run_with_tools(args.customer, session, faults=faults, confirm=console_confirm, trace_file=trace))

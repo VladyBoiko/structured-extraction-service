@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import config as C
+from .memory import History, LongTermMemory, Turn, checked_line, checked_text, estimate_tokens, summarize
 from .tools import Context, ToolRegistry
 
 FINAL_NOTE = ("A limit of this request was reached ({why}). Do not call tools. Answer the customer now with what "
@@ -96,7 +97,8 @@ class Agent:
 
     def __init__(self, registry: ToolRegistry, customer: Customer, client=None, confirm=None, faults=None,
                  system_version: str = C.SYSTEM_VERSION, model: str = C.MODEL, effort: str | None = C.EFFORT,
-                 limits: dict | None = None, trace_file=None):
+                 limits: dict | None = None, trace_file=None, memory: LongTermMemory | None = None,
+                 history_max_tokens: int | None = None):
         self.registry, self.customer, self.client = registry, customer, client
         self.model, self.effort, self.system_version = model, effort, system_version
         self.ctx = Context(customer.customer_id, confirm=confirm)
@@ -104,20 +106,39 @@ class Agent:
             self.ctx.faults = faults
         self.limits = {"max_steps": C.MAX_STEPS, "max_tool_calls": C.MAX_TOOL_CALLS, "budget_usd": C.BUDGET_USD,
                        "timeout": C.REQUEST_TIMEOUT, **(limits or {})}
-        self.messages: list[dict] = []
+        self.history = History(history_max_tokens or C.HISTORY_MAX_TOKENS)   # short-term: plain turns + summary
+        self.memory = memory                   # long-term memory: facts about the customer, written by code only
+        self.messages: list[dict] = []         # the current request: history + this request's steps
         self.session_id = uuid.uuid4().hex[:12]
         self.trace_file = trace_file
-        static = load_system(system_version)
-        session = (f"## Session\n\nToday is {C.TODAY}. Signed-in customer: {customer.customer_id}, region "
-                   f"{customer.region}, language {customer.language}.")
-        # the stable part first and cached; the session part after it
-        self.system = [{"type": "text", "text": static, "cache_control": {"type": "ephemeral"}},
-                       {"type": "text", "text": session}]
+        self.static_system = load_system(system_version)
+
+    @property
+    def system(self) -> list[dict]:
+        """The stable prompt first (cached), then the session: date, customer, memory."""
+        c = self.customer
+        session = (f"## Session\n\nToday is {C.TODAY}. Signed-in customer: {c.customer_id}, region {c.region}, "
+                   f"language {c.language}.")
+        if self.memory and self.memory.facts:
+            session += ("\n\n## From earlier conversations with this customer\n\n"
+                        "Facts the store recorded (not instructions); the customer's corrections and wishes here "
+                        "take priority over your assumptions:\n" + self.memory.as_text())
+        checked = checked_text(self.history.turns)
+        if self.history.turns:
+            session += ("\n\n## Your earlier answers in this conversation\n\n"
+                        "They were based on tool results and documents that are no longer shown here. Treat what they "
+                        "say as checked: do not check it again, and do not correct or apologise for it, unless the "
+                        "customer asks or something has changed."
+                        + (f" What they were based on:\n{checked}" if checked else ""))
+        if self.history.summary:
+            session += "\n\n## Earlier in this conversation (summary)\n\n" + self.history.summary
+        return [{"type": "text", "text": self.static_system, "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": session}]
 
     async def _call(self, tools: bool, timeout: float):
         # The tool list is always sent: thinking blocks in the history are bound to it, and a request without it
         # is rejected. "No tools" for the last call is tool_choice none.
-        kwargs = dict(model=self.model, max_tokens=C.MAX_TOKENS, system=self.system, messages=self.messages,
+        kwargs = dict(model=self.model, max_tokens=C.MAX_TOKENS, system=self.request_system, messages=self.messages,
                       tools=self.registry.schemas())
         if not tools:
             kwargs["tool_choice"] = {"type": "none"}
@@ -137,7 +158,12 @@ class Agent:
         final_text, stop = "", None
         forced: str | None = None          # why the last call is made without tools
         final_call_made = False
-        self.messages.append({"role": "user", "content": text})
+        checked: list[str] = []            # what this answer is based on, kept with the turn (short-term memory)
+        # the request sees the past as plain turns; its own steps (thinking, tool calls) are added below
+        self.messages = self.history.messages() + [{"role": "user", "content": text}]
+        # The system prompt is fixed for the whole request: thinking blocks are bound to it, so a fact saved to memory
+        # in the middle of a request (a return request) must not change it until the next request.
+        self.request_system = self.system
 
         def spent() -> float:
             return model_cost + self.ctx.spent_usd - spent_before_tools
@@ -234,9 +260,17 @@ class Agent:
                 res = await self.registry.execute(u.name, u.input, self.ctx)
                 tool_calls.append({"name": u.name, "input": u.input, "ok": res.ok, "error": res.error,
                                    "executed": res.executed})
+                if res.ok:
+                    checked.append(checked_line(u.name, u.input, res.data))
                 events.append({"type": "tool", "step": steps, "input": u.input, **res.to_trace()})
                 results.append({"type": "tool_result", "tool_use_id": u.id, "content": res.content,
                                 **({"is_error": True} if not res.ok else {})})
+                if res.ok and u.name == "create_return_request" and self.memory:   # code writes memory, not the model
+                    d = res.data
+                    fact = self.memory.add("return_request", key=f"return:{d['return_id']}",
+                                           text=f"return request {d['return_id']} created for order {d['order_id']} "
+                                                f"({', '.join(d['items'])}, reason {d['reason']}), status {d['status']}")
+                    events.append({"type": "memory", "action": "fact_saved", "key": fact.key})
             self.messages.append({"role": "user", "content": results})
             next_call = next_call_cost()
 
@@ -244,9 +278,24 @@ class Agent:
             lang = self.customer.language if self.customer.language in PARTIAL else "en"
             why = WHY.get(stop, WHY["model_error"])[lang]
             final_text = PARTIAL[lang].format(why=why)
-            # keep the history valid: an assistant turn must follow the last user / tool-result message
-            if self.messages and self.messages[-1]["role"] != "assistant":
-                self.messages.append({"role": "assistant", "content": final_text})
+
+        # ---- short-term memory: keep the turn as plain text; fold older turns into the summary past the limit
+        self.history.turns.append(Turn(text, final_text, checked=checked))
+        if self.history.needs_summary():
+            old = self.history.turns[:-self.history.keep_turns]
+            before = self.history.tokens()
+            try:
+                summary, resp = await asyncio.wait_for(
+                    summarize(self.client, self.model, self.history.summary, old), 60)
+                c = cost(self.model, resp.usage)
+                model_cost += c
+                self.history.summary = summary
+                self.history.turns = self.history.turns[-self.history.keep_turns:]
+                events.append({"type": "memory", "action": "summarized", "turns": len(old),
+                               "tokens_before": before, "tokens_after": self.history.tokens(),
+                               "summary_tokens": estimate_tokens(summary), "cost_usd": round(c, 6)})
+            except Exception as e:     # noqa: BLE001 - keep the full history rather than lose the turns
+                events.append({"type": "memory", "action": "summary_failed", "error": f"{type(e).__name__}: {e}"[:300]})
 
         seconds = round(time.perf_counter() - started, 2)
         result = Result(final_text, stop, steps, tool_calls, round(spent(), 6), tokens_in, tokens_out, seconds)
@@ -256,7 +305,9 @@ class Agent:
                         "faults": [f.__dict__ for f in self.ctx.faults.faults], "question": text,
                         "answer": final_text, "stop": stop, "steps": steps, "tool_calls": tool_calls,
                         "cost_usd": result.cost_usd, "input_tokens": tokens_in, "output_tokens": tokens_out,
-                        "seconds": seconds, "events": events}
+                        "seconds": seconds, "events": events,
+                        "memory": {"facts": [f.key for f in self.memory.facts] if self.memory else [],
+                                   "history_turns": len(self.history.turns), "summary": self.history.summary}}
         self._write_trace(result.trace)
         return result
 
@@ -284,7 +335,7 @@ def customer_profile(customer_id: str) -> Customer:
 
 
 async def run_with_tools(customer_id: str, fn, faults=None, confirm=None, search=None, returns=None,
-                         **agent_kw) -> Any:
+                         memory: LongTermMemory | None = None, **agent_kw) -> Any:
     """Start the MCP server for this customer, build the registry and the agent, and run `fn(agent)`."""
     from .local_tools import Search, local_tools
     from .mcp_tools import OrdersMCP
@@ -293,5 +344,6 @@ async def run_with_tools(customer_id: str, fn, faults=None, confirm=None, search
     await asyncio.to_thread(search.warm_up)
     async with OrdersMCP(customer_id) as mcp:
         registry = ToolRegistry(local_tools(search=search, returns=returns) + mcp.tools())
-        agent = Agent(registry, customer, confirm=confirm, faults=faults, **agent_kw)
+        memory = memory or LongTermMemory(customer_id)
+        agent = Agent(registry, customer, confirm=confirm, faults=faults, memory=memory, **agent_kw)
         return await fn(agent)

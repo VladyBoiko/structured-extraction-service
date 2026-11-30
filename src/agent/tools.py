@@ -97,8 +97,11 @@ class ToolResult:
     ms: int = 0
 
     def to_trace(self) -> dict:
-        return {"tool": self.name, "ok": self.ok, "error": self.error, "attempts": self.attempts,
-                "executed": self.executed, "events": self.events, "ms": self.ms, "content": self.content[:2000]}
+        out = {"tool": self.name, "ok": self.ok, "error": self.error, "attempts": self.attempts,
+               "executed": self.executed, "events": self.events, "ms": self.ms, "content": self.content[:2000]}
+        if isinstance(self.data, dict) and isinstance(self.data.get("results"), list):   # which documents it saw
+            out["sources"] = [p.get("source_id") for p in self.data["results"]]
+        return out
 
 
 def error_text(code: str, message: str) -> str:

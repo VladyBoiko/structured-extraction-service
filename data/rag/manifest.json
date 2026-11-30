@@ -1,5 +1,5 @@
 {
-  "dataset_version": "ds-ec70d82e8d60",
+  "dataset_version": "ds-962ea218101b",
   "pipeline_version": "ingest-v1",
   "chunking": {
     "chunker": "chunker-v3",
@@ -15,11 +15,11 @@
     "tokenizer": "o200k_base"
   },
   "counts": {
-    "ok": 51,
+    "ok": 53,
     "exact_duplicate": 2,
     "near_duplicate": 1
   },
-  "chunks": 853,
+  "chunks": 856,
   "files": {
     "store/policies/returns_ua_2024.md": {
       "doc_id": "returns_ua_2024",
@@ -394,6 +394,50 @@
       "foreign_share": 0.0,
       "tokens": 344,
       "chunks": 1
+    },
+    "store/service/installation_prices_2026.html": {
+      "doc_id": "installation_prices_2026",
+      "ingest_status": "ok",
+      "note": "",
+      "title": "Послуги встановлення та підключення: нові ціни",
+      "format": "html",
+      "raw_hash": "6e797a87d1a2f0f11fb9b9741f4e6856baa2fdef9ed5942e32feaaf9af9a56f2",
+      "doc_hash": "0fc59172c5137f08730c50af867042e2d49b8fd677ba3f16305113b79151e2c6",
+      "doc_type": "service",
+      "topic": "delivery",
+      "language": "uk",
+      "region": "UA",
+      "version": "2026-10",
+      "effective_date": "2026-10-01",
+      "status": "current",
+      "superseded_by": null,
+      "url": null,
+      "language_detected": "uk",
+      "foreign_share": 0.0,
+      "tokens": 292,
+      "chunks": 1
+    },
+    "store/policies/partner_program_ua.docx": {
+      "doc_id": "partner_program_ua",
+      "ingest_status": "ok",
+      "note": "",
+      "title": "Партнерська програма ElectroStore",
+      "format": "docx",
+      "raw_hash": "a36a38d09c7ba7f2841bde7eca71b3162842923a3466c1e48e1a9acd768f37fd",
+      "doc_hash": "a4d4f001cd6a53ce3c97017e214ce4264ca2bc0bc5020f105c86449bc1cd42b9",
+      "doc_type": "policy",
+      "topic": "general",
+      "language": "uk",
+      "region": "UA",
+      "version": "2026",
+      "effective_date": "2026-09-01",
+      "status": "current",
+      "superseded_by": null,
+      "url": null,
+      "language_detected": "uk",
+      "foreign_share": 0.0,
+      "tokens": 403,
+      "chunks": 2
     },
     "store/policies/payment_methods_en.md": {
       "doc_id": "payment_methods_en",

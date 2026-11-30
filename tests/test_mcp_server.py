@@ -4,7 +4,9 @@ import asyncio
 import sqlite3
 
 import pytest
-from mcp import Client
+
+pytest.importorskip("mcp", reason="the MCP SDK is not installed: pip install -r requirements.txt")
+from mcp import Client  # noqa: E402
 
 from src.mcp_server import db as D
 from src.mcp_server.server import build_server, load_descriptions

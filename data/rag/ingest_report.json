@@ -35,26 +35,26 @@
     },
     "corpus": {
       "structured": {
-        "chunks": 853,
+        "chunks": 856,
         "avg_tokens": 276,
         "median_tokens": 306,
         "max_tokens": 380,
-        "under_40_tokens": 16,
+        "under_40_tokens": 17,
         "starts_mid_sentence": 1,
         "ends_mid_sentence": 94,
         "cut_tables": 2,
-        "mixes_sections": 169
+        "mixes_sections": 171
       },
       "fixed": {
-        "chunks": 938,
+        "chunks": 941,
         "avg_tokens": 293,
         "median_tokens": 300,
         "max_tokens": 300,
         "under_40_tokens": 0,
-        "starts_mid_sentence": 835,
-        "ends_mid_sentence": 820,
+        "starts_mid_sentence": 836,
+        "ends_mid_sentence": 821,
         "cut_tables": 17,
-        "mixes_sections": 475
+        "mixes_sections": 478
       }
     },
     "documents": {
@@ -210,9 +210,9 @@
       }
     }
   },
-  "dataset_version": "ds-ec70d82e8d60",
+  "dataset_version": "ds-962ea218101b",
   "counts": {
-    "ok": 51,
+    "ok": 53,
     "exact_duplicate": 2,
     "near_duplicate": 1
   },

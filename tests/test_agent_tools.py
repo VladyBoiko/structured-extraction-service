@@ -5,7 +5,10 @@ import asyncio
 
 import pytest
 
-from src.agent import config as C
+# The MCP tools are tested here through the registry, so the module needs the MCP SDK.
+pytest.importorskip("mcp", reason="the MCP SDK is not installed: pip install -r requirements.txt")
+
+from src.agent import config as C  # noqa: E402
 from src.agent.faults import Faults
 from src.agent.local_tools import Returns, Search, local_tools
 from src.agent.mcp_tools import OrdersMCP
