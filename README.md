@@ -8,7 +8,8 @@ compared on field accuracy, share of valid answers, latency and cost.
 > lives in the same repository and runs separately: see [RAG over the support corpus](#rag-over-the-support-corpus-block-2).
 > None of its commands run the block 1 extraction.
 > **Block 3**, a support agent with tools, its own MCP server, memory and feedback, is described in
-> [Support agent](#support-agent-block-3) and reported in [REPORT_AGENT.md](REPORT_AGENT.md).
+> [Support agent](#support-agent-block-3) and reported in [REPORT_AGENT.md](REPORT_AGENT.md); how the project was
+> built with a coding agent is in [REFLECTION.md](REFLECTION.md), its instructions in [CLAUDE.md](CLAUDE.md).
 
 ## Input
 
@@ -623,9 +624,10 @@ the key in the Anthropic console is a good guard.
 
 The RAG system of block 2 becomes an agent: it decides by itself when to search the store's documents, when to look
 at the customer's orders, when no tool is needed, and when to create a return request, which happens only after the
-customer confirms it. Steps 1–3 of the homework are done: the agent with tool calling, its own MCP server, agentic
-RAG over a troubled corpus, memory and user feedback. Results, failures and the fault table:
-[REPORT_AGENT.md](REPORT_AGENT.md).
+customer confirms it. All four steps of the homework are done: the agent with tool calling, its own MCP server,
+agentic RAG over a troubled corpus, memory and user feedback, and a reflection on building it with a coding agent.
+Results, failures and the fault table: [REPORT_AGENT.md](REPORT_AGENT.md). How the code was written and checked with a
+coding agent: [REFLECTION.md](REFLECTION.md); the agent's instructions: [CLAUDE.md](CLAUDE.md).
 
 ### Run
 
