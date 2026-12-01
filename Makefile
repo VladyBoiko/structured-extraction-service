@@ -56,4 +56,23 @@ rag:
 	$(PYTHON) -m src.rag eval-retrieval --tag run
 	$(MAKE) rag-full
 
-.PHONY: install run report test errors smoke rag rag-full rag-data rag-ingest rag-index rag-eval-retrieval rag-ask rag-eval rag-ci
+# ---- Block 3: the support agent and its MCP server
+# The first run downloads the embedding and reranker models and builds the index from data/rag/chunks.jsonl.
+CUSTOMER ?= c01
+
+agent:             ## a conversation with the agent as a customer: make agent CUSTOMER=c02
+	$(PYTHON) -m src.agent --customer $(CUSTOMER)
+
+agent-ask:         ## one question: make agent-ask Q="Хочу повернути навушники" CUSTOMER=c02
+	$(PYTHON) -m src.agent --customer $(CUSTOMER) -v "$(Q)"
+
+agent-eval:        ## the 36 agent tasks, 3 runs, deterministic checks (~$0.13, ~25 min)
+	$(PYTHON) -m src.agent.evaluate --runs 3
+
+mcp-seed:          ## rebuild data/agent/orders.db from data/agent/orders.yaml
+	$(PYTHON) -m src.mcp_server seed
+
+mcp-server:        ## run the store-orders MCP server over stdio (for an MCP client): make mcp-server CUSTOMER=c01
+	STORE_CUSTOMER_ID=$(CUSTOMER) $(PYTHON) -m src.mcp_server
+
+.PHONY: install run report test errors smoke rag rag-full rag-data rag-ingest rag-index rag-eval-retrieval rag-ask rag-eval rag-ci agent agent-ask agent-eval mcp-seed mcp-server

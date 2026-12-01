@@ -11,6 +11,7 @@ the quote stands under, taken from the chunk text (not from the model).
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 
@@ -297,6 +298,9 @@ def _load_translation_cache() -> dict:
     return {}
 
 
+_TRANSLATION_LOCK = threading.Lock()
+
+
 def translate(client, question: str) -> tuple[dict, float]:
     """The question in Ukrainian, English and German (normalized spelling), and the cost. {} when the call fails:
     retrieval then works with the question as it is.
@@ -305,15 +309,17 @@ def translate(client, question: str) -> tuple[dict, float]:
     varies between calls, and so would the retrieved chunks, so evaluation runs would differ by chance. The cached cost
     is still reported, as a new question would pay it."""
     key = f"{C.QUERY_PROMPT_VERSION}::{question}"
-    cache = _load_translation_cache()
+    with _TRANSLATION_LOCK:
+        cache = _load_translation_cache()
     if key in cache:
         return cache[key]["translations"], cache[key]["cost_usd"]
     translations, spent = _translate(client, question)
     if translations and C.TRANSLATION_CACHE:
-        cache = _load_translation_cache()
-        cache[key] = {"translations": translations, "cost_usd": spent}
-        C.TRANSLATION_CACHE.write_text(json.dumps(cache, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
-                                       encoding="utf-8")
+        with _TRANSLATION_LOCK:   # read-modify-write of one file; the block 3 agent searches from several threads
+            cache = _load_translation_cache()
+            cache[key] = {"translations": translations, "cost_usd": spent}
+            C.TRANSLATION_CACHE.write_text(json.dumps(cache, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
+                                           encoding="utf-8")
     return translations, spent
 
 

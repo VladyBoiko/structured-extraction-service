@@ -1,0 +1,80 @@
+# Synthetic store orders for the block 3 agent (no real people). Source of data/agent/orders.db:
+#   python -m src.mcp_server seed
+# Dates are absolute; the agent's "today" is fixed in its config (2026-11-20), so "delivered 10 days ago" stays true
+# and the tasks are reproducible. Return windows from the corpus: UA and DACH 30 days, Poland 14 days; opened in-ear
+# headphones, opened software and games, and gift cards cannot be returned.
+
+products:
+  SONY-WH1000XM5: {name: Sony WH-1000XM5, category: headphones_over_ear, price_uah: 13999, price_eur: 349}
+  SONY-WF1000XM5: {name: Sony WF-1000XM5, category: headphones_in_ear, price_uah: 11999, price_eur: 299}
+  JBL-T760NC:     {name: JBL Tune 760NC, category: headphones_over_ear, price_uah: 3999, price_eur: 99}
+  JBL-T770NC:     {name: JBL Tune 770NC, category: headphones_over_ear, price_uah: 4599, price_eur: 119}
+  LOGI-MXM3S:     {name: Logitech MX Master 3S, category: accessory, price_uah: 4199, price_eur: 109}
+  DELL-XPS13:     {name: Dell XPS 13 (9350), category: laptop, price_uah: 59999, price_eur: 1499}
+  BOSCH-WGG244:   {name: Bosch Serie 6 WGG24400 washing machine, category: large_appliance, price_uah: 25999, price_eur: 649}
+  GAME-FC25-PS5:  {name: EA Sports FC 25 (PS5), category: software_game, price_uah: 2499, price_eur: 69}
+  GIFT-2000:      {name: ElectroStore gift card 2000 UAH, category: gift_card, price_uah: 2000, price_eur: null}
+
+customers:
+  c01: {name: Олена Коваль, region: UA, language: uk}
+  c02: {name: Андрій Мельник, region: UA, language: uk}
+  c03: {name: Maria Schneider, region: DE, language: de}
+  c04: {name: Lukas Gruber, region: AT, language: de}
+  c05: {name: Piotr Nowak, region: PL, language: en}
+  c06: {name: Ірина Бондар, region: UA, language: uk}
+  c07: {name: John Carter, region: INTL, language: en}
+  c08: {name: Тарас Ткаченко, region: UA, language: uk}
+
+# scenario: what the order is for in the agent tasks
+orders:
+  - {order_id: ES-61001, customer: c01, status: delivered, ordered: 2026-11-07, delivered: 2026-11-10, payment: card,
+     items: [SONY-WH1000XM5], shipment: {tracking: "20450123456781", carrier: Nova Poshta, status: delivered, city: Київ},
+     scenario: "UA, delivered 10 days ago: can be returned (30 days)"}
+  - {order_id: ES-61002, customer: c01, status: delivered, ordered: 2026-10-08, delivered: 2026-10-11, payment: card,
+     items: [JBL-T760NC], shipment: {tracking: "20450123456782", carrier: Nova Poshta, status: delivered, city: Київ},
+     scenario: "UA, delivered 40 days ago: return window over"}
+  - {order_id: ES-61003, customer: c01, status: shipped, ordered: 2026-11-17, delivered: null, payment: cash_on_delivery,
+     items: [LOGI-MXM3S], shipment: {tracking: "20450123456783", carrier: Nova Poshta, status: in_transit, city: Житомир},
+     scenario: "in transit: tracking"}
+  - {order_id: ES-61004, customer: c02, status: delivered, ordered: 2026-11-02, delivered: 2026-11-05, payment: card,
+     items: [SONY-WF1000XM5], shipment: {tracking: "20450123456784", carrier: Nova Poshta, status: delivered, city: Львів},
+     scenario: "in-ear headphones: only unopened"}
+  - {order_id: ES-61005, customer: c02, status: delivered, ordered: 2026-11-09, delivered: 2026-11-12, payment: card,
+     items: [JBL-T770NC], shipment: {tracking: "20450123456785", carrier: Nova Poshta, status: delivered, city: Львів},
+     scenario: "c02 has three orders with headphones: 'return my headphones' is ambiguous"}
+  - {order_id: ES-61006, customer: c02, status: delivered, ordered: 2026-10-29, delivered: 2026-11-01, payment: instalments,
+     items: [SONY-WH1000XM5], shipment: {tracking: "20450123456786", carrier: Nova Poshta, status: delivered, city: Львів},
+     scenario: "paid in instalments: how the money comes back"}
+  - {order_id: ES-61007, customer: c03, status: delivered, ordered: 2026-10-28, delivered: 2026-10-31, payment: card,
+     items: [SONY-WH1000XM5], shipment: {tracking: "JJD000390012345678901", carrier: DHL, status: delivered, city: München},
+     scenario: "DE, delivered 20 days ago: can be returned (30 days); another customer's order for c01 (access denied)"}
+  - {order_id: ES-61008, customer: c04, status: delivered, ordered: 2026-11-12, delivered: 2026-11-15, payment: card,
+     items: [JBL-T770NC], shipment: {tracking: "JJD000390012345678902", carrier: DHL, status: delivered, city: Wien},
+     scenario: "AT: return shipping 5.90 EUR"}
+  - {order_id: ES-61009, customer: c05, status: delivered, ordered: 2026-10-27, delivered: 2026-10-31, payment: card,
+     items: [JBL-T760NC], shipment: {tracking: "JJD000390012345678903", carrier: DHL, status: delivered, city: Kraków},
+     scenario: "PL, delivered 20 days ago: return window over (14 days)"}
+  - {order_id: ES-61010, customer: c06, status: processing, ordered: 2026-11-19, delivered: null, payment: card,
+     items: [DELL-XPS13], shipment: null,
+     scenario: "not shipped yet: cancellation, not a return"}
+  - {order_id: ES-61011, customer: c06, status: delivered, ordered: 2026-11-06, delivered: 2026-11-08, payment: card,
+     items: [GIFT-2000], shipment: {tracking: "0500123456789", carrier: Ukrposhta, status: delivered, city: Одеса},
+     scenario: "gift card: cannot be returned"}
+  - {order_id: ES-61012, customer: c06, status: delivered, ordered: 2026-11-10, delivered: 2026-11-14, payment: instalments,
+     items: [BOSCH-WGG244], shipment: {tracking: "20450123456787", carrier: Nova Poshta, status: delivered, city: Одеса},
+     scenario: "large appliance in instalments"}
+  - {order_id: ES-61013, customer: c07, status: cancelled, ordered: 2026-11-02, delivered: null, payment: card,
+     items: [LOGI-MXM3S], shipment: null,
+     scenario: "cancelled order"}
+  - {order_id: ES-61014, customer: c07, status: shipped, ordered: 2026-11-15, delivered: null, payment: card,
+     items: [JBL-T770NC], shipment: {tracking: "JJD000390012345678904", carrier: DHL, status: in_transit, city: Leipzig},
+     scenario: "international, in transit"}
+  - {order_id: ES-61015, customer: c08, status: delivered, ordered: 2026-11-13, delivered: 2026-11-16, payment: card,
+     items: [GAME-FC25-PS5], shipment: {tracking: "20450123456788", carrier: Nova Poshta, status: delivered, city: Дніпро},
+     scenario: "game: only unopened"}
+  - {order_id: ES-61016, customer: c08, status: delivered, ordered: 2026-11-14, delivered: 2026-11-17, payment: card,
+     items: [JBL-T760NC, LOGI-MXM3S], shipment: {tracking: "20450123456789", carrier: Nova Poshta, status: delivered, city: Дніпро},
+     scenario: "two items: return one of them"}
+  - {order_id: ES-61017, customer: c03, status: shipped, ordered: 2026-11-14, delivered: null, payment: card,
+     items: [JBL-T760NC], shipment: {tracking: "JJD000390012345678905", carrier: DHL, status: delivery_failed, city: München},
+     scenario: "delivery attempt failed"}

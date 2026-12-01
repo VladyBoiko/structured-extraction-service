@@ -1,0 +1,35 @@
+# Tool descriptions of the store-orders MCP server. The model reads them to decide when to call a tool,
+# so they are versioned like prompts; changes are listed in CHANGELOG.md next to this file.
+server: >-
+  Read-only access to the orders of the signed-in customer of ElectroStore: order details, the list of their orders,
+  and parcel tracking. The customer is fixed by the session; other customers' data is never returned.
+
+tools:
+  list_orders:
+    description: >-
+      List the signed-in customer's orders, newest first, with status, dates and product names.
+      Use it when the customer refers to an order without its number ("my headphones", "my last order") to find the
+      candidates, then ask the customer which one if more than one fits.
+      Do not use it for questions about store rules (delivery prices, return terms): those are in the documents.
+      Returns a list of orders; an empty list means the customer has no orders.
+    args: {}
+
+  get_order:
+    description: >-
+      Details of one order of the signed-in customer: status, order and delivery dates, payment method, items with
+      prices, total, shipments with tracking numbers.
+      Use it when the answer depends on this customer's order (can this order still be returned, what was in it,
+      how was it paid). Do not use it to learn store rules.
+      Errors: "invalid_argument" (the number is not in the format ES-12345), "not_found" (no such order),
+      "access_denied" (the order belongs to another customer: tell the customer you cannot show it, do not try
+      another way to get it).
+    args:
+      order_id: "Order number in the format ES-12345 (letters ES, a hyphen, five digits)."
+
+  get_tracking:
+    description: >-
+      Where a parcel of the signed-in customer is: carrier, status (in_transit, delivered, delivery_failed) and the
+      last city. Use it for "where is my parcel" questions when the tracking number is known (it is in get_order).
+      Errors: "invalid_argument", "not_found", "access_denied" (another customer's parcel: do not try another way).
+    args:
+      tracking_number: "Tracking number as printed by the carrier: 10 to 22 letters and digits, no spaces."

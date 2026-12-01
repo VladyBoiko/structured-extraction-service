@@ -17,3 +17,11 @@ evals/results/answers/ci*/
 evals/results/answers/full*/
 evals/results/retrieval/run*/
 evals/results/retrieval/ci*/
+
+# Block 3: the orders database is built from data/agent/orders.yaml (python -m src.mcp_server seed)
+data/agent/*.db
+data/agent/traces/
+evals/results/agent/smoke*/
+data/agent/translations.json
+data/agent/memory/
+data/agent/feedback.jsonl
