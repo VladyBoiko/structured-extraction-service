@@ -1,0 +1,25 @@
+# Secrets never go into the image: compose.yaml passes .env to the containers at run time.
+.env
+.env.*
+!.env.example
+
+# Not needed in the image, or mounted from the host by compose.yaml
+.git
+.github
+.venv
+.models
+.pytest_cache
+**/__pycache__
+**/*.pyc
+data/rag/.index
+data/rag/.cache
+data/rag/raw/external
+data/agent/*.db
+data/agent/traces
+data/agent/memory
+data/agent/feedback.jsonl
+data/agent/translations.json
+results
+results_smoke
+evals/results
+docs

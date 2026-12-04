@@ -1,7 +1,8 @@
 PYTHON ?= python
 
-install:
+install:           ## the packages, and the tokenizer vocabulary (the only download the tests would otherwise need)
 	$(PYTHON) -m pip install -r requirements.txt
+	$(PYTHON) -c "import src.rag.chunking"
 
 run:
 	$(PYTHON) main.py
@@ -75,4 +76,17 @@ mcp-seed:          ## rebuild data/agent/orders.db from data/agent/orders.yaml
 mcp-server:        ## run the store-orders MCP server over stdio (for an MCP client): make mcp-server CUSTOMER=c01
 	STORE_CUSTOMER_ID=$(CUSTOMER) $(PYTHON) -m src.mcp_server
 
-.PHONY: install run report test errors smoke rag rag-full rag-data rag-ingest rag-index rag-eval-retrieval rag-ask rag-eval rag-ci agent agent-ask agent-eval mcp-seed mcp-server
+# ---- Block 4: the agent as an HTTP service (API keys: API_KEYS in .env)
+api:               ## the API on http://127.0.0.1:8000 (docs at /docs); one worker; needs Redis (REDIS_URL)
+	$(PYTHON) -m src.api
+
+worker:            ## the background worker (handoff to an operator); needs Redis
+	arq src.api.worker.WorkerSettings
+
+up:                ## everything in Docker: Redis, the API and the worker (one command)
+	docker compose up --build
+
+down:
+	docker compose down
+
+.PHONY: api worker up down install run report test errors smoke rag rag-full rag-data rag-ingest rag-index rag-eval-retrieval rag-ask rag-eval rag-ci agent agent-ask agent-eval mcp-seed mcp-server

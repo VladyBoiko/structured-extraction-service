@@ -1,0 +1,64 @@
+# The whole service in one command:   docker compose up --build
+#
+#   redis   conversations, actions waiting for confirmation, rate limits, budgets, the answer cache, the job queue
+#   api     the agent behind FastAPI on http://127.0.0.1:8000 (docs: /docs); one worker process
+#   worker  background jobs (arq): handoff of a conversation to an operator
+#
+# Before the first start: cp .env.example .env, then set ANTHROPIC_API_KEY and API_KEYS in .env.
+# The first start downloads the search models (~5 GB) into ./.models and builds the index in ./data/rag/.index:
+# that takes a while; /ready answers 200 when the API takes requests.
+name: electrostore-support
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]      # on disk: a Redis restart keeps the queue and sessions
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    image: electrostore-support:latest
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data:/app/data          # the index, the orders and returns databases, memory, traces
+      - ./.models:/app/.models    # the embedding and reranker models
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 900s          # the first start downloads the models and builds the index
+    restart: unless-stopped
+
+  worker:
+    image: electrostore-support:latest
+    command: ["arq", "src.api.worker.WorkerSettings"]
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_started   # the image is built by the api service
+    restart: unless-stopped
+
+volumes:
+  redis-data:

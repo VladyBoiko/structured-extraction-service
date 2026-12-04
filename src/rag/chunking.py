@@ -7,15 +7,23 @@ Sibling sections smaller than CHUNK_MIN_TOKENS are merged, so a chunk is never j
 Every chunk knows its heading path ("Rückgabe > Rücksendekosten"), which retrieval and citations use.
 """
 
+import os
 import re
 import statistics
 from dataclasses import dataclass, field
 
 import tiktoken
 
-from .config import CHUNK_MAX_TOKENS, CHUNK_MIN_TOKENS, FIXED_OVERLAP, FIXED_TOKENS, TOKENIZER
+from .config import CHUNK_MAX_TOKENS, CHUNK_MIN_TOKENS, FIXED_OVERLAP, FIXED_TOKENS, TIKTOKEN_DIR, TOKENIZER
 
-ENC = tiktoken.get_encoding(TOKENIZER)
+# tiktoken downloads its vocabulary on first use. It is kept in .models/tiktoken (fetched by `make install`; the
+# Docker image has its own copy), so the tests and the service do not need the network for it.
+os.environ.setdefault("TIKTOKEN_CACHE_DIR", str(TIKTOKEN_DIR))
+try:
+    ENC = tiktoken.get_encoding(TOKENIZER)
+except Exception as e:     # noqa: BLE001 - offline with an empty cache
+    raise RuntimeError(f"the {TOKENIZER} tokenizer vocabulary is not in {os.environ['TIKTOKEN_CACHE_DIR']} and could "
+                       f"not be downloaded: run `make install` once with network access") from e
 HEADING = re.compile(r"^(#{1,6})\s+(.+)$")
 SENTENCE_END = re.compile(r"(?<=[.!?…])\s+(?=[\"„«(]?[A-ZА-ЯІЇЄҐÄÖÜ0-9])")
 

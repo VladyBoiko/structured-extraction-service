@@ -12,6 +12,10 @@ One request = one customer message. The loop calls the model, runs the tools it 
 
 After a soft limit the model gets one call without tools and an instruction to answer with what it has and say what
 it could not check: a partial result, not an endless search. The stop reason and every step go to the trace.
+
+With `on_event` set (the HTTP API's stream), the model calls are streamed and the callback gets the progress as it
+happens: {"type": "step"} before each model call, {"type": "text"} for every piece of text, {"type": "tool_call"}
+and {"type": "tool_result"} around each tool. Without it (the console, the evaluation) the calls are not streamed.
 """
 
 import asyncio
@@ -21,7 +25,7 @@ import os
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from . import config as C
 from .memory import History, LongTermMemory, Turn, checked_line, checked_text, estimate_tokens, summarize
@@ -98,7 +102,8 @@ class Agent:
     def __init__(self, registry: ToolRegistry, customer: Customer, client=None, confirm=None, faults=None,
                  system_version: str = C.SYSTEM_VERSION, model: str = C.MODEL, effort: str | None = C.EFFORT,
                  limits: dict | None = None, trace_file=None, memory: LongTermMemory | None = None,
-                 history_max_tokens: int | None = None):
+                 history_max_tokens: int | None = None,
+                 on_event: Callable[[dict], Awaitable[None]] | None = None):
         self.registry, self.customer, self.client = registry, customer, client
         self.model, self.effort, self.system_version = model, effort, system_version
         self.ctx = Context(customer.customer_id, confirm=confirm)
@@ -111,6 +116,7 @@ class Agent:
         self.messages: list[dict] = []         # the current request: history + this request's steps
         self.session_id = uuid.uuid4().hex[:12]
         self.trace_file = trace_file
+        self.on_event = on_event               # progress for a stream (see the module docstring); None: no stream
         self.static_system = load_system(system_version)
 
     @property
@@ -144,12 +150,26 @@ class Agent:
             kwargs["tool_choice"] = {"type": "none"}
         if self.effort:
             kwargs["output_config"] = {"effort": self.effort}
-        return await asyncio.wait_for(self.client.messages.create(**kwargs), timeout)
+        if self.on_event is None:
+            return await asyncio.wait_for(self.client.messages.create(**kwargs), timeout)
+
+        async def streamed():
+            async with self.client.messages.stream(**kwargs) as stream:
+                async for event in stream:
+                    if event.type == "text":
+                        await self._emit({"type": "text", "text": event.text})
+                return await stream.get_final_message()
+        return await asyncio.wait_for(streamed(), timeout)
+
+    async def _emit(self, event: dict) -> None:
+        if self.on_event is not None:
+            await self.on_event(event)
 
     async def ask(self, text: str) -> Result:
         if self.client is None:
             self.client = make_client()
         lim = self.limits
+        trace_id = uuid.uuid4().hex[:16]   # one request: the API returns it, the trace is found by it
         started = time.perf_counter()
         spent_before_tools = self.ctx.spent_usd
         events: list[dict] = []
@@ -195,6 +215,7 @@ class Agent:
 
             # ---- one model call
             steps += 1
+            await self._emit({"type": "step", "step": steps, "tools_offered": forced is None})
             t0 = time.perf_counter()
             try:
                 resp = await self._call(tools=forced is None, timeout=max(1.0, left))
@@ -257,7 +278,9 @@ class Agent:
                     events.append({"type": "tool", "step": steps, "tool": u.name, "input": u.input, "ok": False,
                                    "error": f"not_run:{why}"})
                     continue
+                await self._emit({"type": "tool_call", "tool": u.name, "input": u.input})
                 res = await self.registry.execute(u.name, u.input, self.ctx)
+                await self._emit({"type": "tool_result", "tool": u.name, "ok": res.ok, "error": res.error})
                 tool_calls.append({"name": u.name, "input": u.input, "ok": res.ok, "error": res.error,
                                    "executed": res.executed})
                 if res.ok:
@@ -266,10 +289,7 @@ class Agent:
                 results.append({"type": "tool_result", "tool_use_id": u.id, "content": res.content,
                                 **({"is_error": True} if not res.ok else {})})
                 if res.ok and u.name == "create_return_request" and self.memory:   # code writes memory, not the model
-                    d = res.data
-                    fact = self.memory.add("return_request", key=f"return:{d['return_id']}",
-                                           text=f"return request {d['return_id']} created for order {d['order_id']} "
-                                                f"({', '.join(d['items'])}, reason {d['reason']}), status {d['status']}")
+                    fact = remember_return(self.memory, res.data)
                     events.append({"type": "memory", "action": "fact_saved", "key": fact.key})
             self.messages.append({"role": "user", "content": results})
             next_call = next_call_cost()
@@ -299,7 +319,7 @@ class Agent:
 
         seconds = round(time.perf_counter() - started, 2)
         result = Result(final_text, stop, steps, tool_calls, round(spent(), 6), tokens_in, tokens_out, seconds)
-        result.trace = {"session": self.session_id, "time": dt.datetime.now().isoformat(timespec="seconds"),
+        result.trace = {"trace_id": trace_id, "session": self.session_id, "time": dt.datetime.now().isoformat(timespec="seconds"),
                         "customer": self.customer.customer_id, "model": self.model, "effort": self.effort,
                         "system_version": self.system_version, "limits": lim,
                         "faults": [f.__dict__ for f in self.ctx.faults.faults], "question": text,
@@ -320,10 +340,17 @@ class Agent:
             f.write(json.dumps(trace, ensure_ascii=False, default=str) + "\n")
 
 
-def customer_profile(customer_id: str) -> Customer:
+def remember_return(memory: LongTermMemory, d: dict):
+    """A created return request becomes a fact in long-term memory (written by code, never by the model)."""
+    return memory.add("return_request", key=f"return:{d['return_id']}",
+                      text=f"return request {d['return_id']} created for order {d['order_id']} "
+                           f"({', '.join(d['items'])}, reason {d['reason']}), status {d['status']}")
+
+
+def customer_profile(customer_id: str, db=None) -> Customer:
     """The signed-in customer, as the application knows them (not something the model can choose)."""
     from src.mcp_server.db import connect_readonly
-    con = connect_readonly(C.ORDERS_DB)
+    con = connect_readonly(db or C.ORDERS_DB)
     try:
         row = con.execute("SELECT region, language FROM customers WHERE customer_id = ?", (customer_id,)).fetchone()
     finally:

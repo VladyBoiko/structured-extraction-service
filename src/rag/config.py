@@ -40,6 +40,7 @@ LANG_MIXED_WARN = 0.2      # warn when more than this share of a document's para
 
 # ---------------------------------------------------------------- step 2: index and retrieval
 MODELS_DIR = ROOT / ".models"                 # downloaded ONNX models (git-ignored)
+TIKTOKEN_DIR = MODELS_DIR / "tiktoken"        # the tokenizer vocabulary, fetched once by `make install`
 INDEX_DIR = DATA / ".index"                   # on-disk Qdrant collections (git-ignored, rebuilt from chunks)
 EMBED_CACHE = CACHE / "embeddings"            # vectors by sha256(model + text): unchanged chunks are never re-embedded
 EVALS = ROOT / "evals"
