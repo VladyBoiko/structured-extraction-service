@@ -9,7 +9,9 @@ import datetime as dt
 import hashlib
 import json
 import re
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from qdrant_client import QdrantClient, models
@@ -17,6 +19,7 @@ from rank_bm25 import BM25Okapi
 
 from . import config as C
 from .embeddings import Embedder
+from .stages import note, stage
 
 RERANKERS = {
     "bge-m3": "BAAI/bge-reranker-v2-m3-int8",                 # multilingual, 0.57 GB (int8 ONNX)
@@ -103,6 +106,10 @@ class BM25:
         self.index = BM25Okapi([tokenize(search_text(c)) for c in chunks])
 
     def search(self, query: str, filters: Filters, k: int) -> list[tuple[int, float]]:
+        with stage("bm25_ms"):
+            return self._search(query, filters, k)
+
+    def _search(self, query: str, filters: Filters, k: int) -> list[tuple[int, float]]:
         scores = self.index.get_scores(tokenize(query))
         order = sorted(range(len(self.chunks)), key=lambda i: -scores[i])
         out = []
@@ -147,6 +154,9 @@ class Retriever:
         self.embedder = Embedder(model_key)
         self.rerank_key = rerank_key
         self._reranker = None
+        self.score_cache: OrderedDict | None = None   # opt-in: (query, chunk text) -> reranker score; see use_score_cache
+        self._score_lock = threading.Lock()
+        self._score_cache_size = 0
         self.name = f"{name}__{model_key}"
         self.collection = f"{self.name}__{fingerprint(chunks, model_key)}"
         self.client = client or shared_client()
@@ -177,11 +187,47 @@ class Retriever:
             self.client.upsert(self.collection, points=points[start:start + 256])
         return True
 
+    def _load_reranker(self) -> None:
+        if self._reranker is None:
+            from fastembed.rerank.cross_encoder import TextCrossEncoder
+            with stage("rerank_load_ms"):
+                self._reranker = TextCrossEncoder(RERANKERS[self.rerank_key], cache_dir=str(C.MODELS_DIR))
+
+    def use_score_cache(self, size: int) -> None:
+        """Keep the reranker's scores in memory (least recently used out after `size` pairs): a pair (question, chunk)
+        scored once is not scored again. The score is the same, so the results are the same; a repeated question skips
+        the slowest stage. Off by default (the block 2 evaluations measure the reranker itself)."""
+        self.score_cache, self._score_cache_size = OrderedDict(), size
+
+    def _rerank_scores(self, query: str, texts: list[str]) -> list[float]:
+        if self.score_cache is None:
+            note("rerank_pairs", len(texts), add=True)
+            with stage("rerank_ms"):
+                return list(self._reranker.rerank(query, texts))
+        keys = [hashlib.sha256("\x1f".join((self.rerank_key, query, t)).encode()).hexdigest() for t in texts]
+        with self._score_lock:
+            known = {k: self.score_cache[k] for k in keys if k in self.score_cache}
+        missing = [(k, t) for k, t in zip(keys, texts) if k not in known]
+        note("rerank_pairs", len(missing), add=True)
+        note("rerank_cached", len(texts) - len(missing), add=True)
+        if missing:
+            with stage("rerank_ms"):
+                known.update(zip((k for k, _ in missing), self._reranker.rerank(query, [t for _, t in missing])))
+        with self._score_lock:
+            for k in keys:
+                self.score_cache[k] = known[k]
+                self.score_cache.move_to_end(k)
+            while len(self.score_cache) > self._score_cache_size:
+                self.score_cache.popitem(last=False)
+        return [float(known[k]) for k in keys]
+
     # ------------------------------------------------------------ the four modes
 
     def vector(self, query: str, filters: Filters, k: int) -> list[tuple[int, float]]:
-        points = self.client.query_points(self.collection, query=self.embedder.query(query).tolist(),
-                                          query_filter=filters.to_qdrant(), limit=k, with_payload=False).points
+        vector = self.embedder.query(query).tolist()
+        with stage("qdrant_ms"):
+            points = self.client.query_points(self.collection, query=vector, query_filter=filters.to_qdrant(),
+                                              limit=k, with_payload=False).points
         return [(p.id, p.score) for p in points]
 
     def hybrid(self, query: str, filters: Filters, k: int) -> list[tuple[int, float]]:
@@ -192,50 +238,54 @@ class Retriever:
                 fused[i] = fused.get(i, 0.0) + 1 / (C.RRF_K + rank)
         return sorted(fused.items(), key=lambda x: -x[1])[:k]
 
-    def rerank(self, query: str, filters: Filters, k: int) -> list[tuple[int, float]]:
-        candidates = self.hybrid(query, filters, C.RERANK_CANDIDATES)
+    def rerank(self, query: str, filters: Filters, k: int,
+               first: list[tuple[int, float]] | None = None) -> list[tuple[int, float]]:
+        """`first`: the hybrid list of the question, already searched (hybrid(query, filters, C.CANDIDATES))."""
+        candidates = (first or self.hybrid(query, filters, C.RERANK_CANDIDATES))[:C.RERANK_CANDIDATES]
         if not candidates:
             return []
-        if self._reranker is None:
-            from fastembed.rerank.cross_encoder import TextCrossEncoder
-            self._reranker = TextCrossEncoder(RERANKERS[self.rerank_key], cache_dir=str(C.MODELS_DIR))
+        self._load_reranker()
         texts = [search_text(self.chunks[i]) for i, _ in candidates]
-        scores = list(self._reranker.rerank(query, texts))
+        scores = self._rerank_scores(query, texts)
         ranked = sorted(zip((i for i, _ in candidates), scores), key=lambda x: -x[1])
         return [(i, float(s)) for i, s in ranked[:k]]
 
     def rerank_translated(self, query: str, translations: dict[str, str], filters: Filters,
-                          k: int) -> list[tuple[int, float]]:
+                          k: int, first: list[tuple[int, float]] | None = None) -> list[tuple[int, float]]:
         """Candidates from the question and its translations (RRF over the hybrid lists of each), then each candidate is
         re-scored against the version of the question in the candidate's own language, so every pair the cross-encoder
-        sees is monolingual and the scores of a Ukrainian and an English chunk are comparable."""
+        sees is monolingual and the scores of a Ukrainian and an English chunk are comparable.
+        `first`: the hybrid list of the question itself, searched while the question was being translated."""
         queries = [query] + [t for t in translations.values() if t and t != query]
         fused: dict[int, float] = {}
         for q in queries:
-            for rank, (i, _) in enumerate(self.hybrid(q, filters, C.CANDIDATES), start=1):
+            found = first if (q == query and first is not None) else self.hybrid(q, filters, C.CANDIDATES)
+            for rank, (i, _) in enumerate(found, start=1):
                 fused[i] = fused.get(i, 0.0) + 1 / (C.RRF_K + rank)
         candidates = [i for i, _ in sorted(fused.items(), key=lambda x: -x[1])[:C.RERANK_CANDIDATES]]
         if not candidates:
             return []
-        if self._reranker is None:
-            from fastembed.rerank.cross_encoder import TextCrossEncoder
-            self._reranker = TextCrossEncoder(RERANKERS[self.rerank_key], cache_dir=str(C.MODELS_DIR))
+        self._load_reranker()
         scores: dict[int, float] = {}
         by_language: dict[str, list[int]] = {}
         for i in candidates:
             by_language.setdefault(self.chunks[i]["language"], []).append(i)
         for lang, ids in by_language.items():
             q = translations.get(lang) or query
-            for i, s in zip(ids, self._reranker.rerank(q, [search_text(self.chunks[i]) for i in ids])):
+            for i, s in zip(ids, self._rerank_scores(q, [search_text(self.chunks[i]) for i in ids])):
                 scores[i] = float(s)
         return sorted(scores.items(), key=lambda x: -x[1])[:k]
 
     def search(self, query: str, mode: str = "rerank", filters: Filters | None = None, k: int = C.TOP_K,
-               translations: dict[str, str] | None = None) -> list[dict]:
-        """`translations` ({"uk": ..., "en": ..., "de": ...}): rerank mode searches with every version of the question."""
+               translations: dict[str, str] | None = None,
+               first: list[tuple[int, float]] | None = None) -> list[dict]:
+        """`translations` ({"uk": ..., "en": ..., "de": ...}): rerank mode searches with every version of the question.
+        `first` (rerank mode): the question's own hybrid list, hybrid(query, filters, C.CANDIDATES), searched before."""
         filters = filters if filters is not None else Filters()
         if mode == "rerank" and translations:
-            ranked = self.rerank_translated(query, translations, filters, k)
+            ranked = self.rerank_translated(query, translations, filters, k, first=first)
+        elif mode == "rerank":
+            ranked = self.rerank(query, filters, k, first=first)
         else:
             fn = {"vector": self.vector, "bm25": lambda q, f, n: self.bm25.search(q, f, n),
                   "hybrid": self.hybrid, "rerank": self.rerank}[mode]

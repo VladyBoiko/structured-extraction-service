@@ -75,6 +75,7 @@ class Context:
     faults: Faults = field(default_factory=Faults)
     spent_usd: float = 0.0             # money spent inside tools (query translation in search), for the budget
     action: str | None = None          # the side-effect tool being confirmed right now (set by the registry)
+    stages: dict | None = None         # timings a tool reports for its last call (search: translate, rerank ...)
 
 
 @dataclass
@@ -106,10 +107,13 @@ class ToolResult:
     executed: bool = False            # False for a side-effect tool that was not confirmed
     events: list[dict] = field(default_factory=list)
     ms: int = 0
+    stages: dict | None = None        # inside the tool, e.g. {"translate_ms": ..., "rerank_ms": ...}
 
     def to_trace(self) -> dict:
         out = {"tool": self.name, "ok": self.ok, "error": self.error, "attempts": self.attempts,
                "executed": self.executed, "events": self.events, "ms": self.ms, "content": self.content[:2000]}
+        if self.stages:
+            out["stages"] = self.stages
         if isinstance(self.data, dict) and isinstance(self.data.get("results"), list):   # which documents it saw
             out["sources"] = [p.get("source_id") for p in self.data["results"]]
         return out
@@ -145,8 +149,10 @@ class ToolRegistry:
 
     async def execute(self, name: str, args: dict, ctx: Context) -> ToolResult:
         started = time.perf_counter()
+        ctx.stages = None
         res = await self._execute(name, args or {}, ctx)
         res.ms = round((time.perf_counter() - started) * 1000)
+        res.stages, ctx.stages = ctx.stages, None
         return res
 
     async def _execute(self, name: str, args: dict, ctx: Context) -> ToolResult:

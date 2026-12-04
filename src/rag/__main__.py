@@ -71,6 +71,8 @@ def main(argv: list[str] | None = None) -> int:
     bl.add_argument("tag")
     rq = sub.add_parser("eval-retrieval-quick", help="retrieval evaluation of the configuration in use only (CI)")
     rq.add_argument("--tag", default="ci")
+    rs = sub.add_parser("eval-rerank-speed", help="reranker candidates x pair length: quality and time (block 4)")
+    rs.add_argument("--tag", default="rerank_speed")
     fa = sub.add_parser("faithfulness", help="check that every claim follows from the sources it cites")
     fa.add_argument("--tag", help="evaluation run under evals/results/answers/ (default: the answer prompt version)")
     fa.add_argument("--latest", action="store_true", help="the newest of tag, tag_2 ... (the run eval just wrote)")
@@ -162,6 +164,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "baseline":
         from .ci import write_baseline
         write_baseline(args.tag)
+    if args.cmd == "eval-rerank-speed":
+        from .retrieval_eval import run_rerank_speed
+        run_rerank_speed(args.tag)
     if args.cmd == "eval-retrieval-quick":
         from .retrieval_eval import run_quick
         run_quick(args.tag)

@@ -33,7 +33,8 @@ API_KEY_HEADER = "X-API-Key"
 def api_keys_from_env(value: str | None = None) -> dict[str, str]:
     """API_KEYS="key1:c01,key2:c02" -> {key: customer_id}. A key identifies the signed-in customer: in a real
     store this is the customer's session token; the model never chooses the customer."""
-    value = os.getenv("API_KEYS", "") if value is None else value
+    if value is None:       # API_KEYS_EXTRA: temporary keys of the benchmark (src/api/bench.py), never in .env
+        value = os.getenv("API_KEYS", "") + "," + os.getenv("API_KEYS_EXTRA", "")
     keys: dict[str, str] = {}
     for part in value.split(","):
         part = part.strip()

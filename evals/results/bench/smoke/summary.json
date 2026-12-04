@@ -1,0 +1,206 @@
+{
+ "meta": {
+  "tag": "smoke",
+  "time": "2026-12-04T15:59:46",
+  "commit": "7ca8a86",
+  "runs": 1,
+  "queries": 5,
+  "concurrency": 1,
+  "ready_s": 9.3,
+  "caches": "translations empty, embeddings as saved",
+  "model": "claude-haiku-5-5",
+  "effort": "medium",
+  "system_version": "v3",
+  "host": "Windows-11-10.0.26300-SP0",
+  "cpu_count": 20,
+  "docker": true
+ },
+ "cold": {
+  "id": "t01",
+  "kind": "docs",
+  "customer": "c06",
+  "ttft_s": 24.79,
+  "e2e_s": 26.152,
+  "error": null,
+  "trace_id": "63e9e01a19b04cff",
+  "stop": "final",
+  "cost_usd": 0.001079,
+  "tools": [
+   "search_docs"
+  ],
+  "pending": 0,
+  "answer": "Для онлайн-замовлень з доставкою по Україні діє строк **30 днів** з дня отримання товару. Документи тут розходяться:\n\n- Новіша версія від 01.03.2025: 30 днів для товару належної якості, це більше, ніж 14 днів, передбачених законом [Правила повернення товару (Україна), 1. Строк повернення].\n- Старіша",
+  "cold": true,
+  "stages": {
+   "model_calls": 2,
+   "model_ms": 3886,
+   "model_cost_usd": 0.000992,
+   "first_call_ms": 1403,
+   "last_call_ms": 2483,
+   "last_call_first_text_ms": 1129,
+   "tool_calls": 1,
+   "tools_ms": 22162,
+   "input_tokens": 9718,
+   "output_tokens": 504,
+   "cost_usd": 0.001079,
+   "server_s": 26.05,
+   "tool_cost_usd": 8.7e-05,
+   "searches": 1,
+   "translate_ms": 1388.0,
+   "embed_ms": 382.7,
+   "qdrant_ms": 196.7,
+   "bm25_ms": 7.4,
+   "rerank_ms": 4563.7,
+   "search_ms": 20772.8,
+   "embed_load_ms": 10535.4,
+   "rerank_load_ms": 4761.2,
+   "rerank_pairs": 20,
+   "queries": 4,
+   "embed_computed": 4,
+   "translations_cached": 0
+  }
+ },
+ "summary": {
+  "requests": 5,
+  "errors": 0,
+  "ttft_s": {
+   "n": 5,
+   "p50": 9.568,
+   "p95": 12.645,
+   "p99": 12.858,
+   "max": 12.911,
+   "mean": 7.484
+  },
+  "e2e_s": {
+   "n": 5,
+   "p50": 11.126,
+   "p95": 15.212,
+   "p99": 15.314,
+   "max": 15.339,
+   "mean": 9.142
+  },
+  "docs": {
+   "ttft_s": {
+    "n": 1,
+    "p50": 9.568,
+    "p95": 9.568,
+    "p99": 9.568,
+    "max": 9.568,
+    "mean": 9.568
+   },
+   "e2e_s": {
+    "n": 1,
+    "p50": 11.126,
+    "p95": 11.126,
+    "p99": 11.126,
+    "max": 11.126,
+    "mean": 11.126
+   }
+  },
+  "agent": {
+   "ttft_s": {
+    "n": 4,
+    "p50": 6.891,
+    "p95": 12.711,
+    "p99": 12.871,
+    "max": 12.911,
+    "mean": 6.963
+   },
+   "e2e_s": {
+    "n": 4,
+    "p50": 8.877,
+    "p95": 15.244,
+    "p99": 15.32,
+    "max": 15.339,
+    "mean": 8.646
+   }
+  },
+  "run_1_new_questions": {
+   "ttft_s": {
+    "n": 5,
+    "p50": 9.568,
+    "p95": 12.645,
+    "p99": 12.858,
+    "max": 12.911,
+    "mean": 7.484
+   },
+   "e2e_s": {
+    "n": 5,
+    "p50": 11.126,
+    "p95": 15.212,
+    "p99": 15.314,
+    "max": 15.339,
+    "mean": 9.142
+   }
+  },
+  "runs_2plus_repeated": {
+   "ttft_s": {
+    "n": 0
+   },
+   "e2e_s": {
+    "n": 0
+   }
+  },
+  "searches_with_fresh_translation": {
+   "n": 3,
+   "e2e_s": {
+    "n": 3,
+    "p50": 14.706,
+    "p95": 15.276,
+    "p99": 15.326,
+    "max": 15.339,
+    "mean": 13.724
+   }
+  },
+  "stages_median": {
+   "first_call_ms": 1227.0,
+   "last_call_ms": 3583.0,
+   "last_call_first_text_ms": 1309.0,
+   "model_ms": 5203.0,
+   "tools_ms": 5897.0,
+   "model_calls": 2.0,
+   "tool_calls": 1.0,
+   "searches": 1.0,
+   "translate_ms": 1183.6,
+   "embed_ms": 311.3,
+   "qdrant_ms": 169.8,
+   "bm25_ms": 12.1,
+   "rerank_ms": 4514.6,
+   "search_ms": 5290.4,
+   "embed_load_ms": null,
+   "rerank_load_ms": null,
+   "rerank_pairs": 20.0,
+   "queries": 4.0
+  },
+  "stages_mean": {
+   "first_call_ms": 1529.8,
+   "last_call_ms": 3168,
+   "last_call_first_text_ms": 1517.6,
+   "model_ms": 5205,
+   "tools_ms": 3910,
+   "model_calls": 2.2,
+   "tool_calls": 1.6,
+   "searches": 0.6,
+   "translate_ms": 1298.6,
+   "embed_ms": 250.7,
+   "qdrant_ms": 173.2,
+   "bm25_ms": 15.8,
+   "rerank_ms": 4506.8,
+   "search_ms": 5187.1,
+   "rerank_pairs": 20,
+   "queries": 4
+  },
+  "expect": {
+   "checked": 3,
+   "passed": 3,
+   "failed": []
+  },
+  "cost": {
+   "per_request_usd": 0.000904,
+   "per_1000_usd": 0.904,
+   "model_per_1000_usd": 0.845,
+   "translation_per_1000_usd": 0.059,
+   "tokens_per_request": 12197
+  }
+ }
+}

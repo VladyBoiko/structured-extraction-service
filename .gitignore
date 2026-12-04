@@ -25,3 +25,6 @@ evals/results/agent/smoke*/
 data/agent/translations.json
 data/agent/memory/
 data/agent/feedback.jsonl
+
+# Block 4: the caches put aside while a benchmark runs (python -m src.api.bench)
+data/agent/.bench_saved/

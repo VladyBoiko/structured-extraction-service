@@ -117,6 +117,7 @@ class Agent:
         self.session_id = uuid.uuid4().hex[:12]
         self.trace_file = trace_file
         self.on_event = on_event               # progress for a stream (see the module docstring); None: no stream
+        self._first_text_ms: int | None = None   # of the current streamed call: when its first text arrived
         self.static_system = load_system(system_version)
 
     @property
@@ -154,9 +155,12 @@ class Agent:
             return await asyncio.wait_for(self.client.messages.create(**kwargs), timeout)
 
         async def streamed():
+            t0 = time.perf_counter()
             async with self.client.messages.stream(**kwargs) as stream:
                 async for event in stream:
                     if event.type == "text":
+                        if self._first_text_ms is None:
+                            self._first_text_ms = round((time.perf_counter() - t0) * 1000)
                         await self._emit({"type": "text", "text": event.text})
                 return await stream.get_final_message()
         return await asyncio.wait_for(streamed(), timeout)
@@ -216,6 +220,7 @@ class Agent:
             # ---- one model call
             steps += 1
             await self._emit({"type": "step", "step": steps, "tools_offered": forced is None})
+            self._first_text_ms = None
             t0 = time.perf_counter()
             try:
                 resp = await self._call(tools=forced is None, timeout=max(1.0, left))
@@ -236,6 +241,7 @@ class Agent:
             uses = [b for b in resp.content if b.type == "tool_use"]
             events.append({"type": "model_call", "step": steps, "tools_offered": forced is None,
                            "stop_reason": resp.stop_reason, "ms": round((time.perf_counter() - t0) * 1000),
+                           **({"first_text_ms": self._first_text_ms} if self._first_text_ms is not None else {}),
                            "usage": block_to_dict(resp.usage), "cost_usd": round(c, 6), "text": "\n".join(texts),
                            "tool_uses": [{"id": u.id, "name": u.name, "input": u.input} for u in uses]})
             self.messages.append({"role": "assistant", "content": resp.content})

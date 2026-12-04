@@ -72,27 +72,31 @@ class Search:
             from src.rag import config as RC
             from src.rag.retrieve import Retriever
             self._retriever = Retriever.build(RC.CHUNKS, "structured")
+            self._retriever.use_score_cache(C.RERANK_SCORE_CACHE)
         return self._retriever
 
     def warm_up(self) -> None:
         """Load the models before the first question, outside any call timeout."""
         _ = self.retriever
 
-    def run(self, args: SearchArgs) -> tuple[dict, float]:
+    def run(self, args: SearchArgs) -> tuple[dict, float, dict]:
         from src.rag.answer import retrieve
         from src.rag.retrieve import Filters
+        from src.rag.stages import collect
         filters = Filters(regions=C.REGION_DOCS[args.region] if args.region else None,
                           doc_types=[args.doc_type] if args.doc_type else None)
-        got = retrieve(args.query, self.retriever, self.client, filters)
+        with collect() as stages:          # timings of the search stages, for the trace
+            got = retrieve(args.query, self.retriever, self.client, filters)
         return {"results": [{
             "source_id": h["chunk_id"], "document": h["title"], "section": h["section"],
             "version": h.get("version"), "effective_date": h.get("effective_date"), "region": h["region"],
             "language": h["language"], "doc_type": h["doc_type"], "score": round(float(h["score"]), 2),
-            "text": h["text"][:C.SEARCH_TEXT_CHARS]} for h in got["hits"][:C.SEARCH_K]]}, got["cost_usd"]
+            "text": h["text"][:C.SEARCH_TEXT_CHARS]} for h in got["hits"][:C.SEARCH_K]]}, got["cost_usd"], stages
 
     async def handler(self, args: SearchArgs, ctx: Context) -> dict:
-        data, spent = await asyncio.to_thread(self.run, args)
+        data, spent, stages = await asyncio.to_thread(self.run, args)
         ctx.spent_usd += spent
+        ctx.stages = stages
         return data
 
 

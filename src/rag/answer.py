@@ -8,6 +8,7 @@ A claim counts only when one of its quotes is found in the cited chunk; the sect
 the quote stands under, taken from the chunk text (not from the model).
 """
 
+import contextvars
 import json
 import os
 import re
@@ -19,6 +20,7 @@ from . import config as C
 from .chunking import n_tokens
 from .language import detect, detect_question
 from .retrieve import Filters
+from .stages import note, stage
 
 LANG_NAMES = {"uk": "Ukrainian", "de": "German", "en": "English"}
 
@@ -312,7 +314,9 @@ def translate(client, question: str) -> tuple[dict, float]:
     with _TRANSLATION_LOCK:
         cache = _load_translation_cache()
     if key in cache:
+        note("translation_cached", True)
         return cache[key]["translations"], cache[key]["cost_usd"]
+    note("translation_cached", False)
     translations, spent = _translate(client, question)
     if translations and C.TRANSLATION_CACHE:
         with _TRANSLATION_LOCK:   # read-modify-write of one file; the block 3 agent searches from several threads
@@ -343,14 +347,40 @@ def _translate(client, question: str) -> tuple[dict, float]:
 
 
 def retrieve(question: str, retriever, client=None, filters: Filters | None = None, **search_kw) -> dict:
-    """{hits, translations, cost_usd}. With QUERY_TRANSLATION on, the question is translated first (one model call)."""
+    """{hits, translations, cost_usd}. With QUERY_TRANSLATION on, the question is translated (one model call) while
+    the question itself is searched in a second thread: the hybrid list of the original does not need the
+    translation, and the model call waits on the network, not on the CPU. The results are the same as one after the
+    other; only the wait is shorter."""
     translations, spent = {}, 0.0
     if C.QUERY_TRANSLATION:
-        translations, spent = translate(client, question)
+        early, first = None, {}
+        if hasattr(retriever, "hybrid"):
+            f = filters if filters is not None else Filters()
+            ctx = contextvars.copy_context()          # the stage timings of the thread go to the same collection
+            early = threading.Thread(target=ctx.run, args=(_first_search, retriever, question, f, first))
+            early.start()
+        try:
+            with stage("translate_ms"):
+                translations, spent = translate(client, question)
+        finally:
+            if early is not None:
+                early.join()
+        if "hits" in first:
+            search_kw["first"] = first["hits"]
     if translations:
         search_kw["translations"] = translations
-    hits = retriever.search(question, mode="rerank", filters=filters, k=C.TOP_K, **search_kw)
+    note("queries", 1 + len([t for t in translations.values() if t and t != question]))
+    with stage("search_ms"):            # hybrid search of every version of the question + reranking
+        hits = retriever.search(question, mode="rerank", filters=filters, k=C.TOP_K, **search_kw)
     return {"hits": hits, "translations": translations, "cost_usd": spent}
+
+
+def _first_search(retriever, question: str, filters: Filters, out: dict) -> None:
+    try:
+        with stage("first_search_ms"):
+            out["hits"] = retriever.hybrid(question, filters, C.CANDIDATES)
+    except Exception as e:    # noqa: BLE001 - the main thread searches again without it
+        out["error"] = f"{type(e).__name__}: {e}"
 
 
 # ---------------------------------------------------------------- one question

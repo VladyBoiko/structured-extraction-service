@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .config import EMBED_CACHE, MODELS_DIR
+from .stages import note, stage
 
 
 @dataclass(frozen=True)
@@ -85,7 +86,8 @@ class Embedder:
     def _load(self):
         if self._model is None:
             from fastembed import TextEmbedding
-            self._model = TextEmbedding(self.spec.name, cache_dir=str(MODELS_DIR))
+            with stage("embed_load_ms"):
+                self._model = TextEmbedding(self.spec.name, cache_dir=str(MODELS_DIR))
         return self._model
 
     def _embed(self, texts: list[str], prefix: str) -> np.ndarray:
@@ -93,8 +95,12 @@ class Embedder:
         keys = [hashlib.sha256(f"{self.spec.name}\n{t}".encode("utf-8")).hexdigest() for t in full]
         missing = {k: t for k, t in zip(keys, full) if self.cache.get(k) is None}
         self.last_computed = len(missing)
+        note("embed_computed", len(missing), add=True)            # stages of a search (block 4 traces)
+        note("embed_cached", len(full) - len(missing), add=True)
         if missing:
-            vecs = np.array(list(self._load().embed(list(missing.values()), batch_size=16)), dtype=np.float32)
+            model = self._load()
+            with stage("embed_ms"):
+                vecs = np.array(list(model.embed(list(missing.values()), batch_size=16)), dtype=np.float32)
             vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)      # unit length: dot product = cosine
             self.cache.add(list(missing), vecs)
         return np.stack([self.cache.get(k) for k in keys])

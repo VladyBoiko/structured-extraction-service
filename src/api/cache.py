@@ -48,7 +48,8 @@ def cacheable_result(res) -> bool:
 def cache_key(text: str, region: str, language: str, corpus_version: str) -> str:
     from src.rag import config as RC
     parts = [normalize(text), AC.MODEL, str(AC.EFFORT), AC.SYSTEM_VERSION, AC.TOOLS_VERSION, corpus_version,
-             f"k={AC.SEARCH_K},chars={AC.SEARCH_TEXT_CHARS},translate={RC.QUERY_TRANSLATION}", region, language]
+             f"k={AC.SEARCH_K},chars={AC.SEARCH_TEXT_CHARS},translate={RC.QUERY_TRANSLATION}",
+             f"rerank={RC.RERANK_MODEL}/{RC.RERANK_CANDIDATES},embed={RC.EMBED_MODEL}", region, language]
     return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:32]
 
 

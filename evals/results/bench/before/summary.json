@@ -1,0 +1,216 @@
+{
+ "meta": {
+  "tag": "before",
+  "time": "2026-12-04T16:20:59",
+  "commit": "7ca8a86",
+  "runs": 3,
+  "queries": 40,
+  "concurrency": 1,
+  "ready_s": 6.2,
+  "caches": "translations empty, embeddings as saved",
+  "model": "claude-haiku-5-5",
+  "effort": "medium",
+  "system_version": "v3",
+  "host": "Windows-11-10.0.26300-SP0",
+  "cpu_count": 20,
+  "docker": true
+ },
+ "cold": {
+  "id": "t01",
+  "kind": "docs",
+  "customer": "c06",
+  "ttft_s": 24.591,
+  "e2e_s": 26.143,
+  "error": null,
+  "trace_id": "bbe215ff31f74f05",
+  "stop": "final",
+  "cost_usd": 0.00069,
+  "tools": [
+   "search_docs"
+  ],
+  "pending": 0,
+  "answer": "Для замовлень з доставкою по Україні документи дають два різні строки:\n\n- **30 днів** з дня отримання товару. Це строк із «Правил повернення товару (Україна)», версія 2025, діє з 01.03.2025, розділ 1. Строк повернення. Цей документ новіший, тому саме він діє.\n- Старий FAQ від 10.05.2024 говорить про",
+  "cold": true,
+  "stages": {
+   "model_calls": 2,
+   "model_ms": 4607,
+   "model_cost_usd": 0.000613,
+   "first_call_ms": 1635,
+   "last_call_ms": 2972,
+   "last_call_first_text_ms": 1428,
+   "tool_calls": 1,
+   "tools_ms": 21442,
+   "input_tokens": 9780,
+   "output_tokens": 554,
+   "cost_usd": 0.00069,
+   "server_s": 26.05,
+   "tool_cost_usd": 7.7e-05,
+   "searches": 1,
+   "translate_ms": 1130.0,
+   "embed_ms": 81.9,
+   "qdrant_ms": 150.7,
+   "bm25_ms": 6.1,
+   "rerank_ms": 4846.8,
+   "search_ms": 20309.1,
+   "embed_load_ms": 10600.0,
+   "rerank_load_ms": 4542.8,
+   "rerank_pairs": 20,
+   "queries": 4,
+   "embed_computed": 1,
+   "translations_cached": 0
+  }
+ },
+ "summary": {
+  "requests": 120,
+  "errors": 0,
+  "ttft_s": {
+   "n": 120,
+   "p50": 8.402,
+   "p95": 21.057,
+   "p99": 26.333,
+   "max": 31.637,
+   "mean": 8.935
+  },
+  "e2e_s": {
+   "n": 120,
+   "p50": 9.531,
+   "p95": 23.35,
+   "p99": 27.874,
+   "max": 36.33,
+   "mean": 10.199
+  },
+  "docs": {
+   "ttft_s": {
+    "n": 75,
+    "p50": 8.941,
+    "p95": 19.721,
+    "p99": 24.793,
+    "max": 31.637,
+    "mean": 10.029
+   },
+   "e2e_s": {
+    "n": 75,
+    "p50": 10.057,
+    "p95": 20.306,
+    "p99": 28.929,
+    "max": 36.33,
+    "mean": 11.331
+   }
+  },
+  "agent": {
+   "ttft_s": {
+    "n": 45,
+    "p50": 2.376,
+    "p95": 24.603,
+    "p99": 26.192,
+    "max": 26.44,
+    "mean": 7.112
+   },
+   "e2e_s": {
+    "n": 45,
+    "p50": 2.828,
+    "p95": 26.217,
+    "p99": 27.593,
+    "max": 28.087,
+    "mean": 8.313
+   }
+  },
+  "run_1_new_questions": {
+   "ttft_s": {
+    "n": 40,
+    "p50": 9.802,
+    "p95": 20.195,
+    "p99": 24.228,
+    "max": 25.403,
+    "mean": 10.136
+   },
+   "e2e_s": {
+    "n": 40,
+    "p50": 10.921,
+    "p95": 20.93,
+    "p99": 26.716,
+    "max": 26.964,
+    "mean": 11.372
+   }
+  },
+  "runs_2plus_repeated": {
+   "ttft_s": {
+    "n": 80,
+    "p50": 6.997,
+    "p95": 21.057,
+    "p99": 27.531,
+    "max": 31.637,
+    "mean": 8.335
+   },
+   "e2e_s": {
+    "n": 80,
+    "p50": 8.365,
+    "p95": 23.35,
+    "p99": 29.818,
+    "max": 36.33,
+    "mean": 9.613
+   }
+  },
+  "searches_with_fresh_translation": {
+   "n": 50,
+   "e2e_s": {
+    "n": 50,
+    "p50": 12.987,
+    "p95": 25.509,
+    "p99": 31.741,
+    "max": 36.33,
+    "mean": 14.467
+   }
+  },
+  "stages_median": {
+   "first_call_ms": 997.0,
+   "last_call_ms": 2319.5,
+   "last_call_first_text_ms": 1098.0,
+   "model_ms": 3521.0,
+   "tools_ms": 5313.0,
+   "model_calls": 2.0,
+   "tool_calls": 1.0,
+   "searches": 1.0,
+   "translate_ms": 1391.5,
+   "embed_ms": 315.0,
+   "qdrant_ms": 154.4,
+   "bm25_ms": 11.8,
+   "rerank_ms": 5017.6,
+   "search_ms": 5373.9,
+   "embed_load_ms": null,
+   "rerank_load_ms": null,
+   "rerank_pairs": 20.0,
+   "queries": 4.0
+  },
+  "stages_mean": {
+   "first_call_ms": 1058.4,
+   "last_call_ms": 2521.8,
+   "last_call_first_text_ms": 1266.1,
+   "model_ms": 4127.3,
+   "tools_ms": 6045.6,
+   "model_calls": 2.4,
+   "tool_calls": 1.6,
+   "searches": 1.0,
+   "translate_ms": 1361.2,
+   "embed_ms": 384.5,
+   "qdrant_ms": 183.6,
+   "bm25_ms": 17.2,
+   "rerank_ms": 5759.6,
+   "search_ms": 6430.3,
+   "rerank_pairs": 24.7,
+   "queries": 5.2
+  },
+  "expect": {
+   "checked": 18,
+   "passed": 18,
+   "failed": []
+  },
+  "cost": {
+   "per_request_usd": 0.001013,
+   "per_1000_usd": 1.013,
+   "model_per_1000_usd": 0.902,
+   "translation_per_1000_usd": 0.111,
+   "tokens_per_request": 14008
+  }
+ }
+}

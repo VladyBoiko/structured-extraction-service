@@ -10,7 +10,9 @@ EFFORT = "medium"
 MAX_TOKENS = 4096                      # per model response
 SYSTEM_DIR = ROOT / "prompts" / "agent" / "system"   # v1.md ... + CHANGELOG.md
 SYSTEM_VERSION = "v3"   # v1 -> v2 -> v3: prompts/agent/system/CHANGELOG.md
-PRICE_PER_MTOK = {"claude-haiku-5-5": (0.10, 0.50)}  # USD per million input / output tokens
+PRICE_PER_MTOK = {"claude-haiku-5-5": (0.10, 0.50)}  # USD per million input / output tokens; cache write 1.25x and
+# cache read 0.1x of input (agent.py). Checked 2026-12-04 against platform.claude.com/docs/en/about-claude/pricing: these
+# are Haiku 5.5's prices for prompts up to 100,000 tokens (above: 0.50 / 2.50); a request here is ~14,000 tokens
 
 # Limits of one request (one customer message). When a soft limit is reached the agent makes one last call without
 # tools and answers with what it has (a partial result). The budget check counts the expected cost of the next call
@@ -58,6 +60,8 @@ BACKOFF_MAX = 4.0
 # search_docs: how much of each chunk the model gets (characters), and how many chunks
 SEARCH_K = 5
 SEARCH_TEXT_CHARS = 1500
+RERANK_SCORE_CACHE = 20000         # reranker scores kept in memory, pairs (question, chunk): a repeated question skips
+                                   # the reranker (src/rag/retrieve.py Retriever.use_score_cache)
 
 # Region of the customer -> regions of documents that apply to them
 REGION_DOCS = {

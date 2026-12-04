@@ -148,7 +148,7 @@ async def _run_turn(rt: Runtime, caller: Caller, turn: TurnState, message: str, 
 
     # ---- the cache: only a first message, with no memory facts and nothing personal in it (src/api/cache.py)
     ck = None
-    if turn.history is None and not memory.facts and cacheable_question(message):
+    if rt.limits.cache_ttl_s > 0 and turn.history is None and not memory.facts and cacheable_question(message):
         ck = cache_key(message, customer.region, customer.language, rt.corpus_version)
         hit = await rt.store.cache_get(ck)
         if hit is not None:

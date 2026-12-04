@@ -29,6 +29,11 @@ services:
         required: true
     environment:
       REDIS_URL: redis://redis:6379/0
+      # set from the shell (or .env) when given; the benchmark uses them: temporary keys, cache off, higher limits
+      API_KEYS_EXTRA: ${API_KEYS_EXTRA:-}
+      CACHE_TTL_S: ${CACHE_TTL_S:-86400}
+      RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:-20}
+      DAILY_BUDGET_USD: ${DAILY_BUDGET_USD:-0.50}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
