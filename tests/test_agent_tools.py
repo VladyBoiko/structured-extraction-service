@@ -153,6 +153,39 @@ def test_the_service_checks_the_order_itself(registry, returns):
     assert returns.count() == 0
 
 
+def test_the_service_checks_the_return_window(registry, returns):
+    """Store "today" is 2026-11-20. ES-61002 (UA, 30 days) was delivered 40 days earlier, ES-61009 (PL, 14 days) 20."""
+    reg, _ = registry
+    ctx = Context("c01", confirm=yes([]))
+    jbl = {"order_id": "ES-61002", "items": ["JBL Tune 760NC"]}
+    late = run(reg.execute("create_return_request", {**jbl, "reason": "changed_mind"}, ctx))
+    other = run(reg.execute("create_return_request", {**jbl, "reason": "other"}, ctx))
+    poland = run(reg.execute("create_return_request", {"order_id": "ES-61009", "items": ["JBL Tune 760NC"],
+                                                       "reason": "changed_mind"}, Context("c05", confirm=yes([]))))
+    assert late.error == other.error == poland.error == "return_window_over"
+    assert "2026-10-11" in late.content and "40 days" in late.content and "30 days" in late.content
+    assert "14 days" in poland.content
+    assert returns.count() == 0
+    faulty = run(reg.execute("create_return_request", {**jbl, "reason": "defective"}, ctx))   # warranty, no window
+    in_time = run(reg.execute("create_return_request", RETURN, ctx))                          # ES-61001: 10 days
+    assert faulty.ok and in_time.ok and returns.count() == 2
+
+
+def test_the_return_window_boundary_and_unknown_region(tmp_path, orders_db):
+    """The last day of the window still counts; a region the rules do not list gets the shortest window."""
+    jbl = {"order_id": "ES-61002", "items": ["JBL Tune 760NC"], "reason": "changed_mind"}
+    from src.agent.local_tools import ReturnArgs
+    args = ReturnArgs(**jbl)
+    assert Returns(db=tmp_path / "a.db", orders_db=orders_db, today="2026-11-10").create("c01", args)["return_id"]
+    with pytest.raises(Exception, match="31 days ago"):
+        Returns(db=tmp_path / "b.db", orders_db=orders_db, today="2026-11-11").create("c01", args)
+    import sqlite3
+    with sqlite3.connect(orders_db) as con:
+        con.execute("UPDATE orders SET region = 'XX' WHERE order_id = 'ES-61002'")
+    with pytest.raises(Exception, match="region XX is 14 days"):
+        Returns(db=tmp_path / "c.db", orders_db=orders_db, today="2026-10-26").create("c01", args)
+
+
 # ---------------------------------------------------------------- faults
 def test_transient_503_is_retried_and_succeeds(registry):
     reg, _ = registry

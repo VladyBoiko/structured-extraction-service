@@ -21,7 +21,10 @@ async def startup(ctx: dict) -> None:
 
     from src.agent.agent import make_client
 
+    from src.guardrails.logs import mask_logs
+
     from .store import Store
+    mask_logs("arq", "arq.worker", "arq.jobs")     # arq logs a job's arguments: a handoff reason is the customer's text
     ctx["store"] = Store(redis.from_url(C.REDIS_URL, decode_responses=True))
     ctx["client"] = make_client()           # the async Anthropic client, once per worker
 
@@ -49,3 +52,4 @@ class WorkerSettings:
     job_timeout = 120             # seconds
     keep_result = 24 * 3600       # GET /v1/jobs/{id} can read the result for a day
     max_jobs = 4
+    log_results = False           # the result is the ticket with the conversation: the operator reads it, not the log

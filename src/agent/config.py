@@ -48,6 +48,12 @@ TOOLS_DIR = ROOT / "prompts" / "agent" / "tools"     # descriptions of the local
 TOOLS_VERSION = "v1"
 RETURNS_DB = ROOT / "data" / "agent" / "returns.db"  # the only place the agent writes (create_return_request)
 ORDERS_DB = ROOT / "data" / "agent" / "orders.db"    # read by the MCP server; the returns service checks orders in it
+# Return window for an item the customer no longer wants, in days from delivery, by the order's region (from the
+# store's return rules: returns_ua_2025, returns_eu_2025, returns_international_en). A region the rules do not list
+# gets the shortest window they give. Faulty, wrong or damaged items go by warranty and damage rules, not this window.
+RETURN_WINDOW_DAYS = {"UA": 30, "DE": 30, "AT": 30, "CH": 30, "PL": 14, "CZ": 14, "SK": 14}
+RETURN_WINDOW_DEFAULT = 14
+RETURN_WINDOW_REASONS = {"changed_mind", "other"}
 
 # Timeout of one tool call, seconds. Search runs the reranker on CPU (about 5 s, more on a busy machine).
 CALL_TIMEOUT = {"search_docs": 40.0, "default": 10.0}

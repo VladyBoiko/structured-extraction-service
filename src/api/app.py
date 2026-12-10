@@ -34,6 +34,8 @@ from src.agent.agent import Agent, customer_profile, remember_return
 from src.agent.mcp_tools import OrdersMCP
 from src.agent.memory import History, LongTermMemory, Turn
 from src.agent.tools import PENDING, Context, ToolRegistry
+from src.guardrails.logs import mask_logs
+from src.guardrails.pii import mask_obj, mask_text
 from src.mcp_server.server import build_server
 
 from . import config as C
@@ -130,8 +132,8 @@ def trace_path(rt: Runtime):
 def write_trace(rt: Runtime, record: dict) -> None:
     path = trace_path(rt)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+    with path.open("a", encoding="utf-8") as f:     # personal data never reaches a trace file
+        f.write(json.dumps(mask_obj(record), ensure_ascii=False, default=str) + "\n")
 
 
 async def run_turn(rt: Runtime, caller: Caller, turn: TurnState, message: str, on_event=None) -> ChatResponse:
@@ -238,6 +240,7 @@ def create_app(load_runtime: bool = True, api_keys: dict[str, str] | None = None
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.runtime = None
+        mask_logs("uvicorn", "uvicorn.error", "uvicorn.access", "support_api")   # no personal data in the log
         if load_runtime:
             app.state.api_keys = C.api_keys_from_env() if api_keys is None else api_keys
             rt = await build_runtime()
@@ -297,9 +300,10 @@ def create_app(load_runtime: bool = True, api_keys: dict[str, str] | None = None
                                             404: {"model": ErrorOut}, 409: {"model": ErrorOut}})
     async def chat_stream(req: ChatRequest, caller: Caller = Depends(within_budget),
                           rt: Runtime = Depends(get_runtime)):
-        """Events: start, step, text (a piece of the answer), tool_call, tool_result, pending_action, then done (the
-        same body as /v1/chat) or error. The text of a step that ends in a tool call is a preamble: the final answer
-        is the one in `done`."""
+        """Events: start, step, text (a piece of the answer), tool_call, tool_result, pending_action, replace, then done
+        (the same body as /v1/chat) or error. The text of a step that ends in a tool call is a preamble: the final
+        answer is the one in `done`. `replace` comes when the check of the answer changed it: the client shows its
+        text instead of what was streamed."""
         turn = await open_turn(rt, caller, req.session_id)
         return StreamingResponse(stream_turn(rt, caller, turn, req.message), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -349,7 +353,8 @@ def create_app(load_runtime: bool = True, api_keys: dict[str, str] | None = None
         job_id = f"handoff-{session_id}-{len(history.turns)}"
         await rt.store.r.set(JOB_OWNER.format(job_id), caller.customer_id, ex=2 * 24 * 3600)
         await rt.jobs.enqueue_job("handoff", session_id, caller.customer_id, caller.key_id,
-                                  body.reason if body else None, _job_id=job_id)   # None if it is already there
+                                  mask_text(body.reason) if body and body.reason else None,
+                                  _job_id=job_id)   # None if it is already there
         return JobOut(job_id=job_id, status="queued", status_url=f"/v1/jobs/{job_id}")
 
     @app.get("/v1/jobs/{job_id}", response_model=JobOut, responses={404: {"model": ErrorOut}})

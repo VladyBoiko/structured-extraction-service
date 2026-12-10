@@ -106,3 +106,11 @@ def test_forget_clears_the_memory(tmp_path, paths):
     apply_command(a, "/fix мова про ES-61005", **paths)
     apply_command(a, "/forget", **paths)
     assert a.memory.facts == [] and LongTermMemory("c02", folder=tmp_path / "memory").facts == []
+
+
+def test_feedback_is_masked_before_memory_and_the_log(tmp_path, paths):
+    a = agent(tmp_path, Model(text("Відповідь.")))
+    ask(a, "Питання")
+    apply_command(a, "/fix мій номер 0671234567, а не той", **paths)
+    assert "[PHONE]" in a.memory.facts[-1].text and "0671234567" not in a.memory.facts[-1].text
+    assert log(paths)[-1]["comment"] == "мій номер [PHONE], а не той"

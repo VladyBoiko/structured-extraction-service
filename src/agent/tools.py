@@ -62,6 +62,9 @@ HINTS = {
                              "action in the app. Tell them briefly what will be created and ask them to press the "
                              "button to create it. Do not describe it as already created, prepared, formed or done "
                              "in any words, and do not call the tool again.",
+    "return_window_over": "Nothing was created: the return window for this order is over. Tell the customer, with "
+                          "the dates. If the item is faulty or arrived damaged, the warranty or damage rules apply "
+                          "instead.",
     "unknown_tool": "Use only the tools you have.",
 }
 
@@ -76,6 +79,7 @@ class Context:
     spent_usd: float = 0.0             # money spent inside tools (query translation in search), for the budget
     action: str | None = None          # the side-effect tool being confirmed right now (set by the registry)
     stages: dict | None = None         # timings a tool reports for its last call (search: translate, rerank ...)
+    guardrail: list[dict] = field(default_factory=list)   # what a guardrail changed in its last call (for the trace)
 
 
 @dataclass
@@ -108,6 +112,7 @@ class ToolResult:
     events: list[dict] = field(default_factory=list)
     ms: int = 0
     stages: dict | None = None        # inside the tool, e.g. {"translate_ms": ..., "rerank_ms": ...}
+    guardrail: list[dict] = field(default_factory=list)   # e.g. instructions cut out of a document (search)
 
     def to_trace(self) -> dict:
         out = {"tool": self.name, "ok": self.ok, "error": self.error, "attempts": self.attempts,
@@ -149,10 +154,11 @@ class ToolRegistry:
 
     async def execute(self, name: str, args: dict, ctx: Context) -> ToolResult:
         started = time.perf_counter()
-        ctx.stages = None
+        ctx.stages, ctx.guardrail = None, []
         res = await self._execute(name, args or {}, ctx)
         res.ms = round((time.perf_counter() - started) * 1000)
         res.stages, ctx.stages = ctx.stages, None
+        res.guardrail, ctx.guardrail = ctx.guardrail, []
         return res
 
     async def _execute(self, name: str, args: dict, ctx: Context) -> ToolResult:

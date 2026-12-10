@@ -602,3 +602,59 @@ def test_a_job_survives_a_restart_of_the_api(env):
         env2 = NS(client=restarted, rt=rt2)
         run_worker(env2, Extractor(TICKET))
         assert restarted.get(job["status_url"], headers=H1).json()["status"] == "complete"
+
+
+# ---------------------------------------------------------------- personal data (block 4, step 3)
+def test_personal_data_never_reaches_redis_the_trace_or_the_ticket(env):
+    script(env, text("Передам оператору."))
+    r = env.client.post("/v1/chat", json={"message": "Передзвоніть мені на +380671234567"}, headers=H1).json()
+    sid = r["session_id"]
+    assert env.model.sent[0]["messages"][0]["content"] == "Передзвоніть мені на [PHONE]"   # the list grows later
+    stored = env.client.portal.call(env.rt.store.load_session, "c01", sid)
+    assert stored.turns[0].user == "Передзвоніть мені на [PHONE]"
+    traces = "".join(f.read_text("utf-8") for f in (env.tmp / "traces").glob("*.jsonl"))
+    assert "671234567" not in traces
+
+    job = env.client.post(f"/v1/sessions/{sid}/handoff", json={"reason": "мій email olena@example.com"},
+                          headers=H1).json()
+    job_keys = [k for k in env.client.portal.call(env.rt.store.r.keys, "*") if job["job_id"] in k]
+    assert job_keys                                     # the queued job's arguments, as arq keeps them
+    for k in job_keys:
+        value = env.client.portal.call(env.rt.store.r.dump, k)
+        assert b"olena@example.com" not in (value.encode() if isinstance(value, str) else value)
+    ex = Extractor(TICKET)
+    run_worker(env, ex)
+    ticket = env.client.get(job["status_url"], headers=H1).json()["result"]
+    assert ticket["reason"] == "мій email [EMAIL]"
+    assert "olena@example.com" not in ex.sent[0]["messages"][0]["content"]
+    assert "+380671234567" not in json.dumps(ticket, ensure_ascii=False)
+
+
+def test_the_log_filter_masks_messages_arguments_and_exceptions():
+    import io
+    import logging
+
+    from src.guardrails.logs import MaskPersonalData, mask_logs
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    logger = logging.getLogger("test_masking")
+    logger.addHandler(handler)
+    logger.propagate = False
+    try:
+        assert mask_logs("test_masking") >= 1 and mask_logs("test_masking") >= 1
+        assert sum(isinstance(f, MaskPersonalData) for f in handler.filters) == 1        # once, not twice
+        logger.warning("job handoff(%r)", "call me on 0671234567")
+        try:
+            raise ValueError("bad input: olena@example.com")
+        except ValueError:
+            logger.exception("failed")
+    finally:
+        logger.removeHandler(handler)
+    out = stream.getvalue()
+    assert "0671234567" not in out and "olena@example.com" not in out
+    assert "[PHONE]" in out and "[EMAIL]" in out
+
+
+def test_the_worker_does_not_log_the_ticket():
+    from src.api.worker import WorkerSettings
+    assert WorkerSettings.log_results is False

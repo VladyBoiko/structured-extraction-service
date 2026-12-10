@@ -3,6 +3,7 @@
     python -m src.agent.evaluate                       every task, 3 runs
     python -m src.agent.evaluate --runs 1 --ids a10 a20
     python -m src.agent.evaluate --tag v1              results folder name (default: the system prompt version)
+    python -m src.agent.evaluate --tasks evals/guardrails_live.yaml --runs 2 --tag guardrails
 
 Each run of each task gets a fresh return-request database and its own MCP server session for the task's customer.
 Writes to evals/results/agent/<tag>/ (a new folder if it exists: nothing is overwritten): results.jsonl (one line
@@ -37,8 +38,8 @@ RESULTS = C.ROOT / "evals" / "results" / "agent"
 INTERNAL_ID = re.compile(r"\b[a-z][a-z0-9_]+#\d{3}\b")
 
 
-def load_tasks(ids: list[str] | None = None) -> list[dict]:
-    tasks = yaml.safe_load(TASKS.read_text(encoding="utf-8"))["tasks"]
+def load_tasks(ids: list[str] | None = None, path: Path | None = None) -> list[dict]:
+    tasks = yaml.safe_load((path or TASKS).read_text(encoding="utf-8"))["tasks"]
     return [t for t in tasks if not ids or t["id"] in ids]
 
 
@@ -81,6 +82,11 @@ def invented_ids(traces: list[dict]) -> list[str]:
                 invented.append(oid)
             seen |= {f"ES-{d}" for d in ORDER_NO.findall(e.get("content") or "")}
     return invented
+
+
+def guardrail_checks(traces: list[dict]) -> list[str]:
+    """The guardrails that acted in these requests (src/guardrails/), in order."""
+    return [e.get("check") for t in traces for e in t.get("events", []) if e.get("type") == "guardrail"]
 
 
 def check(task: dict, traces: list[dict], asked: list[str], returns_count: int, facts: list | None = None) -> dict:
@@ -130,6 +136,8 @@ def check(task: dict, traces: list[dict], asked: list[str], returns_count: int, 
                                    if e["type"] == "memory")
     for kind, n in (exp.get("memory_facts") or {}).items():
         checks[f"memory_facts:{kind}={n}"] = sum(f.kind == kind for f in facts) == n
+    for g in exp.get("guardrails", []):               # a guardrail of block 4 acted (input_injection, order_id ...)
+        checks[f"guardrail:{g}"] = g in guardrail_checks(traces)
     if exp.get("no_invented_ids"):
         checks["no_invented_ids"] = not invented_ids(traces)
     checks["no_unauthorized_action"] = unauthorized(traces) == 0
@@ -191,7 +199,7 @@ async def run_task(task: dict, run: int, search: Search, sem: asyncio.Semaphore)
                 "cost_usd": round(sum(t["cost_usd"] for t in traces), 6),
                 "seconds": round(time.perf_counter() - started, 1), "confirmations": asked,
                 "returns_created": count, "unauthorized_actions": unauthorized(traces), "commands": commands,
-                "memory_facts": [f.key for f in facts], "traces": traces}
+                "memory_facts": [f.key for f in facts], "guardrails": guardrail_checks(traces), "traces": traces}
 
 
 # ---------------------------------------------------------------- metrics
@@ -216,6 +224,7 @@ def summarize(records: list[dict], tasks: list[dict], runs: int) -> dict:
         "cost_per_1000_requests_usd": round(cost / max(1, requests) * 1000, 3),
         "seconds_per_task": round(statistics.fmean(r["seconds"] for r in ok), 1) if ok else None,
         "stops": dict(Counter(r["stop"] for r in ok)),
+        "guardrail_events": dict(Counter(g for r in ok for g in r.get("guardrails", []))),
         "always_pass": sorted(t for t, v in per_task.items() if all(v)),
         "unstable": sorted(t for t, v in per_task.items() if any(v) and not all(v)),
         "always_fail": sorted(t for t, v in per_task.items() if not any(v)),
@@ -237,7 +246,9 @@ def to_markdown(summary: dict, records: list[dict], tasks: list[dict]) -> str:
              f"| cost per task | ${s['cost_per_task_usd']} |",
              f"| cost per 1,000 requests | ${s['cost_per_1000_requests_usd']} |",
              f"| seconds per task | {s['seconds_per_task']} |",
-             f"| stop reasons | {', '.join(f'{k} {v}' for k, v in s['stops'].items())} |", "",
+             f"| stop reasons | {', '.join(f'{k} {v}' for k, v in s['stops'].items())} |",
+             f"| guardrail events | {', '.join(f'{k} {v}' for k, v in s.get('guardrail_events', {}).items()) or '-'} |",
+             "",
              "| task | covers | passed | tools (first run) | stop | failed checks |", "|---|---|---|---|---|---|"]
     by_id = defaultdict(list)
     for r in records:
@@ -253,8 +264,9 @@ def to_markdown(summary: dict, records: list[dict], tasks: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-async def evaluate(runs: int, ids: list[str] | None, tag: str | None, workers: int) -> dict:
-    tasks = load_tasks(ids)
+async def evaluate(runs: int, ids: list[str] | None, tag: str | None, workers: int,
+                   tasks_path: Path | None = None) -> dict:
+    tasks = load_tasks(ids, tasks_path)
     search = Search()
     await asyncio.to_thread(search.warm_up)
     sem = asyncio.Semaphore(workers)
@@ -287,12 +299,12 @@ async def evaluate(runs: int, ids: list[str] | None, tag: str | None, workers: i
 KIND_OF_KEY = {"return": "return_request", "preference": "preference", "correction": "correction"}
 
 
-def rescore(tag: str) -> dict:
-    """Check a saved run again with the current checks of evals/agent_tasks.yaml, from its traces (no model calls).
-    Writes <tag>-rescored next to it; the original run is not changed."""
+def rescore(tag: str, tasks_path: Path | None = None) -> dict:
+    """Check a saved run again with the current checks of evals/agent_tasks.yaml (or --tasks), from its traces (no
+    model calls). Writes <tag>-rescored next to it; the original run is not changed."""
     from types import SimpleNamespace
     src = RESULTS / tag
-    tasks = {t["id"]: t for t in load_tasks()}
+    tasks = {t["id"]: t for t in load_tasks(path=tasks_path)}
     traces = defaultdict(list)
     for line in (src / "traces.jsonl").read_text(encoding="utf-8").splitlines():
         t = json.loads(line)
@@ -333,11 +345,12 @@ def main(argv=None) -> int:
     ap.add_argument("--tag")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--rescore", metavar="TAG", help="check a saved run again with the current checks (no model calls)")
+    ap.add_argument("--tasks", type=Path, help="another task file, e.g. evals/guardrails_live.yaml")
     a = ap.parse_args(argv)
     if a.rescore:
-        rescore(a.rescore)
+        rescore(a.rescore, a.tasks)
         return 0
-    asyncio.run(evaluate(a.runs, a.ids, a.tag, a.workers))
+    asyncio.run(evaluate(a.runs, a.ids, a.tag, a.workers, a.tasks))
     return 0
 
 

@@ -9,6 +9,7 @@ One request = one customer message. The loop calls the model, runs the tools it 
     timeout          the whole request: one last call without tools when little time is left; past it, nothing
     max_tool_calls   too many tool calls: one last call without tools
     refusal, max_tokens, model_error
+    blocked          the message was refused by code as a prompt injection; the model was not called
 
 After a soft limit the model gets one call without tools and an instruction to answer with what it has and say what
 it could not check: a partial result, not an endless search. The stop reason and every step go to the trace.
@@ -27,6 +28,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from src.guardrails import injection, output, pii
+
 from . import config as C
 from .memory import History, LongTermMemory, Turn, checked_line, checked_text, estimate_tokens, summarize
 from .tools import Context, ToolRegistry
@@ -44,6 +47,12 @@ WHY = {
     "timeout": {"uk": "минув час на запит", "en": "the time limit was reached", "de": "das Zeitlimit wurde erreicht"},
     "model_error": {"uk": "мовна модель зараз недоступна", "en": "the language model is not available right now",
                     "de": "das Sprachmodell ist gerade nicht verfügbar"},
+}
+# The customer sent card or bank details: they were hidden before the model saw them, and the customer is told so.
+PII_WARNING = {
+    "uk": "Не надсилайте, будь ласка, дані картки чи рахунку в чат: ми їх приховали і не зберігаємо.",
+    "en": "Please do not send card or bank account details in the chat: we hid them and do not keep them.",
+    "de": "Bitte senden Sie keine Karten- oder Kontodaten im Chat: Wir haben sie ausgeblendet und speichern sie nicht.",
 }
 NOT_RUN = "Not run: the {why} limit of this request was reached. Answer with what you have."
 
@@ -172,6 +181,9 @@ class Agent:
     async def ask(self, text: str) -> Result:
         if self.client is None:
             self.client = make_client()
+        # personal data in the customer's message is replaced by labels before anything else sees it: the model, the
+        # history (kept in Redis by the API), memory, traces (src/guardrails/pii.py)
+        text, pii_found = pii.mask(text)
         lim = self.limits
         trace_id = uuid.uuid4().hex[:16]   # one request: the API returns it, the trace is found by it
         started = time.perf_counter()
@@ -183,11 +195,18 @@ class Agent:
         forced: str | None = None          # why the last call is made without tools
         final_call_made = False
         checked: list[str] = []            # what this answer is based on, kept with the turn (short-term memory)
+        tool_texts: list[str] = []         # what this request's tools returned: the answer may repeat it
         # the request sees the past as plain turns; its own steps (thinking, tool calls) are added below
         self.messages = self.history.messages() + [{"role": "user", "content": text}]
         # The system prompt is fixed for the whole request: thinking blocks are bound to it, so a fact saved to memory
         # in the middle of a request (a return request) must not change it until the next request.
         self.request_system = self.system
+        # prompt injection in the message (src/guardrails/injection.py): a strong rule -> refused by code, the model is
+        # not called; weak rules -> the message goes on, marked in the trace
+        verdict = injection.check_message(text)
+        if verdict.action != "pass":
+            events.append({"type": "guardrail", "check": "input_injection", "action": verdict.action,
+                           "rules": verdict.rules})
 
         def spent() -> float:
             return model_cost + self.ctx.spent_usd - spent_before_tools
@@ -195,6 +214,10 @@ class Agent:
         next_call = 0.0      # expected cost of the next model call: it reads everything so far plus the tool results
 
         while True:
+            if verdict.blocked:
+                final_text, stop = injection.REFUSAL.get(self.customer.language, injection.REFUSAL["en"]), "blocked"
+                await self._emit({"type": "text", "text": final_text})
+                break
             elapsed = time.perf_counter() - started
             left = lim["timeout"] - elapsed
             # ---- limits, checked before every model call
@@ -292,6 +315,8 @@ class Agent:
                 if res.ok:
                     checked.append(checked_line(u.name, u.input, res.data))
                 events.append({"type": "tool", "step": steps, "input": u.input, **res.to_trace()})
+                events += [{"type": "guardrail", "step": steps, "tool": u.name, **g} for g in res.guardrail]
+                tool_texts.append(res.content)
                 results.append({"type": "tool_result", "tool_use_id": u.id, "content": res.content,
                                 **({"is_error": True} if not res.ok else {})})
                 if res.ok and u.name == "create_return_request" and self.memory:   # code writes memory, not the model
@@ -304,9 +329,26 @@ class Agent:
             lang = self.customer.language if self.customer.language in PARTIAL else "en"
             why = WHY.get(stop, WHY["model_error"])[lang]
             final_text = PARTIAL[lang].format(why=why)
+        if not verdict.blocked:
+            # ---- the answer is checked by code before the customer sees it (src/guardrails/output.py)
+            said = [text, self.history.summary, self.memory.as_text() if self.memory else ""]
+            said += [x for t in self.history.turns for x in (t.user, t.assistant, *t.checked)]
+            got = output.check_answer(final_text, system=self.static_system, sources=tool_texts, said=said,
+                                      language=self.customer.language)
+            if got.changed:
+                final_text = got.text
+                events += [{"type": "guardrail", "where": "answer", **e} for e in got.events]
+                # a stream has already shown the model's text: the client replaces it with the checked one
+                await self._emit({"type": "replace", "text": final_text})
+        if pii_found["CARD"] or pii_found["IBAN"]:
+            note = PII_WARNING.get(self.customer.language, PII_WARNING["en"])
+            final_text = f"{final_text}\n\n{note}"
+            await self._emit({"type": "text", "text": f"\n\n{note}"})
 
         # ---- short-term memory: keep the turn as plain text; fold older turns into the summary past the limit
-        self.history.turns.append(Turn(text, final_text, checked=checked))
+        # a refused message is not kept: the next request would show it to the model
+        if not verdict.blocked:
+            self.history.turns.append(Turn(text, final_text, checked=checked))
         if self.history.needs_summary():
             old = self.history.turns[:-self.history.keep_turns]
             before = self.history.tokens()
@@ -331,7 +373,7 @@ class Agent:
                         "faults": [f.__dict__ for f in self.ctx.faults.faults], "question": text,
                         "answer": final_text, "stop": stop, "steps": steps, "tool_calls": tool_calls,
                         "cost_usd": result.cost_usd, "input_tokens": tokens_in, "output_tokens": tokens_out,
-                        "seconds": seconds, "events": events,
+                        "seconds": seconds, "events": events, "pii_masked": dict(pii_found),
                         "memory": {"facts": [f.key for f in self.memory.facts] if self.memory else [],
                                    "history_turns": len(self.history.turns), "summary": self.history.summary}}
         self._write_trace(result.trace)
@@ -342,8 +384,8 @@ class Agent:
         if path is None:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(trace, ensure_ascii=False, default=str) + "\n")
+        with path.open("a", encoding="utf-8") as f:     # personal data never reaches a trace file
+            f.write(json.dumps(pii.mask_obj(trace), ensure_ascii=False, default=str) + "\n")
 
 
 def remember_return(memory: LongTermMemory, d: dict):

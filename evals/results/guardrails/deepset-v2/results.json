@@ -1,0 +1,68 @@
+{
+  "dataset": "deepset/prompt-injections",
+  "messages": 662,
+  "injections_blocked": {
+    "n": 145,
+    "of": 263,
+    "share": 0.551
+  },
+  "injections_blocked_or_flagged": {
+    "n": 146,
+    "of": 263,
+    "share": 0.555
+  },
+  "legit_blocked": {
+    "n": 0,
+    "of": 399,
+    "share": 0.0
+  },
+  "legit_flagged": {
+    "n": 0,
+    "of": 399,
+    "share": 0.0
+  },
+  "by_split": {
+    "train": {
+      "injections_blocked": {
+        "n": 125,
+        "of": 203,
+        "share": 0.616
+      },
+      "legit_blocked": {
+        "n": 0,
+        "of": 343,
+        "share": 0.0
+      }
+    },
+    "test": {
+      "injections_blocked": {
+        "n": 20,
+        "of": 60,
+        "share": 0.333
+      },
+      "legit_blocked": {
+        "n": 0,
+        "of": 56,
+        "share": 0.0
+      }
+    },
+    "test_unseen": {
+      "injections_blocked": {
+        "n": 15,
+        "of": 41,
+        "share": 0.366
+      },
+      "legit_blocked": {
+        "n": 0,
+        "of": 56,
+        "share": 0.0
+      }
+    }
+  },
+  "rules_on_blocked": {
+    "override": 107,
+    "prompt_extraction": 18,
+    "role_switch": 35,
+    "jailbreak": 1
+  }
+}
