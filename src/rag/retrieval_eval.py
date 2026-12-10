@@ -263,6 +263,54 @@ def write_per_question(questions: list[dict], chunks: list[dict], retriever: Ret
     (folder or C.RETRIEVAL_RESULTS).joinpath("per_question.md").write_text("\n".join(out), encoding="utf-8")
 
 
+RERANK_SPEED = [(n, length) for n in (20, 15, 10) for length in (8192, 384, 256)]   # candidates x tokens per pair
+
+
+def run_rerank_speed(tag: str = "rerank_speed") -> dict:
+    """Block 4, the latency step: how many candidates the reranker scores and how long a pair may be (tokens; 8192 =
+    the model's limit, nothing is cut) against quality. The configuration in use otherwise: structure-aware chunks,
+    hybrid + rerank with the cached query translations. `ms` = mean search time per question on this machine."""
+    from .answer import translate        # cached translations need no API key
+    from .answer_eval import free_path
+    questions = load_questions()["questions"]
+    r = Retriever(load_chunks(C.CHUNKS), "structured")
+    translations = {q["id"]: translate(None, q["question"])[0] for q in questions} if C.QUERY_TRANSLATION else None
+    r._load_reranker()
+    tokenizer = r._reranker.model.tokenizer
+    original = C.RERANK_CANDIDATES, tokenizer.truncation
+    out = {}
+    try:
+        for n, length in RERANK_SPEED:
+            C.RERANK_CANDIDATES = n
+            tokenizer.enable_truncation(max_length=length)
+            res = run_config(r, questions, "rerank", translations=translations)
+            out[f"{n}/{length}"] = {"candidates": n, "max_tokens": length,
+                                    **{k: v for k, v in res.items() if k != "per_question"}}
+            print(f"candidates {n:>2} max tokens {length:>5}: hit@1 {res['hit@1']:.3f}  recall@5 {res['recall@5']:.3f}  "
+                  f"MRR {res['mrr@10']:.3f}  {res['ms']:>5} ms  misses {' '.join(res['misses@5']) or '-'}", flush=True)
+    finally:
+        C.RERANK_CANDIDATES = original[0]
+        tokenizer.enable_truncation(**original[1])
+    base = out["20/8192"]["ms"]
+    lines = ["# Reranker: candidates x pair length", "",
+             f"{len(questions)} retrieval questions (evals/retrieval_questions.yaml), structure-aware chunks, hybrid + "
+             f"{C.RERANK_MODEL} with the cached query translations. ms = mean search time per question on the machine "
+             f"that ran it (relative numbers are what matter). Configuration in use: {original[0]} candidates, no cut.",
+             "", "| candidates | max tokens | hit@1 | recall@5 | MRR@10 | ms | vs 20/8192 | misses@5 |",
+             "|---|---|---|---|---|---|---|---|"]
+    for v in out.values():
+        lines.append(f"| {v['candidates']} | {v['max_tokens']} | {v['hit@1']:.3f} | {v['recall@5']:.3f} | "
+                     f"{v['mrr@10']:.3f} | {v['ms']} | {round(100 * (v['ms'] / base - 1))}% | "
+                     f"{' '.join(v['misses@5']) or '-'} |")
+    dest = free_path(C.RETRIEVAL_RESULTS / tag)
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "results.json").write_text(json.dumps({"questions": len(questions), "configs": out}, ensure_ascii=False,
+                                                  indent=2) + "\n", encoding="utf-8")
+    (dest / "results.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"written to {dest}")
+    return out
+
+
 def run_quick(tag: str = "ci") -> dict:
     """CI: only the configuration in use (structure-aware chunks, hybrid + rerank, with query translation when it is
     on), on the retrieval questions. Minutes instead of the full comparison of models, modes and sizes."""

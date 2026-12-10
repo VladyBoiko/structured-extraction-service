@@ -1,0 +1,197 @@
+{
+  "questions": 16,
+  "k": 5,
+  "quick": true,
+  "modes": {
+    "structured/rerank+translation": {
+      "hit@1": 0.812,
+      "recall@5": 1.0,
+      "mrr@10": 0.906,
+      "ms": 1633,
+      "misses@5": [],
+      "per_question": {
+        "r01": {
+          "rank": 1,
+          "top": [
+            "returns_ua_2025#000",
+            "returns_overview_en#000",
+            "faq_ua#000",
+            "returns_ua_2025#001",
+            "order_cancellation_en#000"
+          ],
+          "superseded_top5": []
+        },
+        "r02": {
+          "rank": 1,
+          "top": [
+            "returns_overview_en#000",
+            "delivery_dach#000",
+            "faq_dach#000",
+            "repair_process_en#000",
+            "returns_ua_2025#000"
+          ],
+          "superseded_top5": []
+        },
+        "r03": {
+          "rank": 1,
+          "top": [
+            "care_plus_en#000",
+            "warranty_ua#000",
+            "trade_in_ua#000",
+            "loyalty_2025#000",
+            "repair_process_en#000"
+          ],
+          "superseded_top5": []
+        },
+        "r04": {
+          "rank": 1,
+          "top": [
+            "loyalty_2025#000",
+            "faq_ua#004",
+            "ua_consumer_protection_law#056",
+            "partner_program_ua#000",
+            "trade_in_ua#000"
+          ],
+          "superseded_top5": []
+        },
+        "r05": {
+          "rank": 2,
+          "top": [
+            "faq_ua#001",
+            "delivery_ua_2025#000",
+            "shipping_international_en#000",
+            "payment_ua#000",
+            "damaged_on_arrival_en#000"
+          ],
+          "superseded_top5": []
+        },
+        "r06": {
+          "rank": 2,
+          "top": [
+            "sony_wh1000xm5_dach#000",
+            "sony_wf1000xm5_dach#000",
+            "sony_wf1000xm5_help_guide_de#151",
+            "sony_wf1000xm5_help_guide_en#120",
+            "sony_wf1000xm5_help_guide_de#164"
+          ],
+          "superseded_top5": []
+        },
+        "r07": {
+          "rank": 2,
+          "top": [
+            "jbl_tune_770nc_spec_en#000",
+            "jbl_tune_770nc_ua#000",
+            "jbl_tune_760nc_ua#000",
+            "jbl_tune_770nc_spec_en#001",
+            "jbl_tune_760nc_spec_en#001"
+          ],
+          "superseded_top5": []
+        },
+        "r08": {
+          "rank": 1,
+          "top": [
+            "sony_wf1000xm5_help_guide_en#151",
+            "sony_wh1000xm5_help_guide_en#088",
+            "sony_wf1000xm5_help_guide_en#152",
+            "sony_wf1000xm5_help_guide_en#030",
+            "sony_wf1000xm5_help_guide_en#134"
+          ],
+          "superseded_top5": []
+        },
+        "r09": {
+          "rank": 1,
+          "top": [
+            "ua_consumer_protection_law#024",
+            "ua_consumer_protection_law#025",
+            "ua_consumer_protection_law#019",
+            "eu_directive_2019_771_sale_of_goods_en#023",
+            "eu_directive_2019_771_sale_of_goods_en#041"
+          ],
+          "superseded_top5": []
+        },
+        "r10": {
+          "rank": 1,
+          "top": [
+            "eu_directive_2011_83_consumer_rights_de#024",
+            "eu_directive_2011_83_consumer_rights_de#060",
+            "eu_directive_2011_83_consumer_rights_en#050",
+            "eu_directive_2011_83_consumer_rights_de#061",
+            "eu_directive_2011_83_consumer_rights_en#017"
+          ],
+          "superseded_top5": []
+        },
+        "r11": {
+          "rank": 1,
+          "top": [
+            "returns_dach_2025#000",
+            "sony_wf1000xm5_dach#000",
+            "returns_ua_2025#001",
+            "returns_overview_en#000",
+            "sony_wh1000xm5_dach#000"
+          ],
+          "superseded_top5": []
+        },
+        "r12": {
+          "rank": 1,
+          "top": [
+            "faq_ua#003",
+            "payment_ua#000",
+            "payment_methods_en#000",
+            "returns_ua_2025#001",
+            "order_cancellation_en#000"
+          ],
+          "superseded_top5": []
+        },
+        "r13": {
+          "rank": 1,
+          "top": [
+            "shipping_international_en#000",
+            "faq_en#003",
+            "damaged_on_arrival_en#000",
+            "faq_ua#005",
+            "delivery_dach#000"
+          ],
+          "superseded_top5": []
+        },
+        "r14": {
+          "rank": 1,
+          "top": [
+            "delivery_dach#000",
+            "shipping_international_en#000",
+            "large_appliances_dach#000",
+            "price_match_dach#000",
+            "warranty_dach#000"
+          ],
+          "superseded_top5": []
+        },
+        "r15": {
+          "rank": 1,
+          "top": [
+            "order_changes_ua#000",
+            "shipping_international_en#000",
+            "order_cancellation_en#000",
+            "damaged_on_arrival_en#000",
+            "eu_directive_2011_83_consumer_rights_de#068"
+          ],
+          "superseded_top5": []
+        },
+        "r16": {
+          "rank": 1,
+          "top": [
+            "returns_ua_2025#001",
+            "payment_ua#000",
+            "payment_methods_en#000",
+            "returns_overview_en#000",
+            "order_cancellation_en#000"
+          ],
+          "superseded_top5": []
+        }
+      }
+    }
+  },
+  "pipeline": {
+    "faq_chunks": "per_question",
+    "query_translation": true
+  },
+  "chunks_hash": "87189f8c465d"
+}

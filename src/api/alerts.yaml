@@ -1,0 +1,68 @@
+# Alert rules of the service, checked in its own code (src/api/alerts.py): every 30 s, after every chat turn, and on
+# GET /metrics and GET /alerts. A rule fires while its value is above `above`; it clears when the value is at or below
+# it, or when its window holds fewer than `min_count` turns (too little traffic to judge).
+#
+# Signals
+#   turn_failed_share      share of chat turns (/v1/chat, /v1/chat/stream) that failed: the model did not answer
+#                          (stop model_error or timeout) or the request ended in an error (5xx, a broken stream).
+#                          Refusals by the key checks (401, 429) are not failures of the service and are not counted.
+#   turn_seconds_p95       95th percentile of the server time of a turn, answers from the cache left out
+#   blocked_share          share of chat turns refused by the input guardrail (stop blocked)
+#   budget_used_max_ratio  today's spend of the API key closest to its daily budget, as a share of it (from Redis)
+#
+# notify: who gets it. The alert itself is the WARNING log line (docker compose logs api); a log shipper with a rule on
+# "event": "alert" would send it to that chat. action: what that person does first (also in GET /alerts and the log
+# line).
+#
+# Thresholds: the latency benchmark of step 2 (evals/results/bench/comparison.md) measured a turn p95 of 18.8 s
+# (23.4 s before the optimisation), so 30 s does not fire on normal traffic.
+
+alerts:
+  - name: high_error_rate
+    signal: turn_failed_share
+    above: 0.05
+    window_s: 300
+    min_count: 20
+    summary: more than 5% of chat turns failed in the last 5 minutes
+    notify: the engineer on duty for the support service
+    action: >-
+      Look at support_model_errors_total{kind} in /metrics. 429: the provider limits us; lower
+      RATE_LIMIT_PER_MIN or ask for a higher limit in the Anthropic console. 5xx, connection, timeout: check
+      status.anthropic.com; customers already get "try again in a few minutes", nothing to restart; tell the
+      support team. other: take a trace_id from a "turn model_error" log line and read the error in its trace.
+      Check that FAULTS is empty.
+
+  - name: slow_answers
+    signal: turn_seconds_p95
+    above: 30
+    window_s: 900
+    min_count: 20
+    summary: the 95th percentile of a turn is over 30 s in the last 15 minutes
+    notify: the engineer on duty for the support service
+    action: >-
+      Compare support_tool_call_seconds{tool="search_docs"} and support_model_call_seconds. Search slow:
+      the reranker is short of CPU; check how many requests run at once and the job queue. Model slow: check
+      status.anthropic.com. Find a slow turn by its seconds in the log and read the stage timings in its trace.
+
+  - name: budget_nearly_spent
+    signal: budget_used_max_ratio
+    above: 0.8
+    summary: an API key has used more than 80% of its daily budget
+    notify: the owner of the service (money)
+    action: >-
+      Find the key: the es:spend:<key hash>:<date> hashes in Redis. Many identical requests in a short
+      time: a loop or abuse; remove the key from API_KEYS and restart the API. Real traffic: raise
+      DAILY_BUDGET_USD on purpose, or let the key hit its limit (429 until UTC midnight).
+
+  - name: many_blocked_messages
+    signal: blocked_share
+    above: 0.2
+    window_s: 900
+    min_count: 20
+    summary: more than 20% of messages were refused by the guardrail in the last 15 minutes (an attack, or the rules
+      block normal customers)
+    notify: the engineer on duty, and whoever owns the guardrails
+    action: >-
+      Read the turns with stop blocked in the traces (data/agent/traces/): the rules that fired and the
+      customers. One key sending them: an attack; remove the key from API_KEYS. Normal customers blocked: a
+      false positive; fix the rule in src/guardrails/injection.py and add the message to its tests.

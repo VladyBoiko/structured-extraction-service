@@ -40,6 +40,7 @@ LANG_MIXED_WARN = 0.2      # warn when more than this share of a document's para
 
 # ---------------------------------------------------------------- step 2: index and retrieval
 MODELS_DIR = ROOT / ".models"                 # downloaded ONNX models (git-ignored)
+TIKTOKEN_DIR = MODELS_DIR / "tiktoken"        # the tokenizer vocabulary, fetched once by `make install`
 INDEX_DIR = DATA / ".index"                   # on-disk Qdrant collections (git-ignored, rebuilt from chunks)
 EMBED_CACHE = CACHE / "embeddings"            # vectors by sha256(model + text): unchanged chunks are never re-embedded
 EVALS = ROOT / "evals"
@@ -49,7 +50,9 @@ RETRIEVAL_RESULTS = EVALS / "results" / "retrieval"
 EMBED_MODEL = "e5-large"       # key in src/rag/embeddings.py MODELS; chosen by the comparison in README
 RERANK_MODEL = "bge-m3"        # key in src/rag/retrieve.py RERANKERS
 CANDIDATES = 30                # how many hits each of vector / BM25 contributes to the fusion
-RERANK_CANDIDATES = 20         # how many fused hits the cross-encoder re-scores
+RERANK_CANDIDATES = 10         # how many fused hits the cross-encoder re-scores. 20 until block 4: the reranker was
+                               # 46% of a search request's time; 10 halves it with the same recall@5 (1.0) and a
+                               # higher hit@1 (evals/results/retrieval/rerank_speed/)
 RRF_K = 60                     # Reciprocal Rank Fusion constant
 TOP_K = 5                      # hits returned / evaluated (recall@5)
 

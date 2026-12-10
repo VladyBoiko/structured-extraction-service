@@ -1,6 +1,6 @@
 # Report: RAG over the support corpus (block 2)
 
-Block 1 (structured extraction from tickets) is reported in [REPORT.md](REPORT.md). How to run everything here, and
+Block 1 (structured extraction from tickets) is reported in [REPORT_EXTRACTION.md](REPORT_EXTRACTION.md). How to run everything here, and
 the design of each part, is in the README section [RAG over the support corpus](README.md#rag-over-the-support-corpus-block-2).
 
 ## Summary

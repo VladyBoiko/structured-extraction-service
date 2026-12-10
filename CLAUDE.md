@@ -5,13 +5,14 @@ with in blocks 1–3; [REFLECTION.md](REFLECTION.md) describes how that went.
 
 ## The project
 
-One repository, three course blocks, each runnable on its own:
+One repository, four course blocks, each runnable on its own:
 
 | Block | What | Code | Run | Report |
 |---|---|---|---|---|
-| 1 | structured extraction of support tickets (cloud vs local model) | `src/*.py`, `main.py` | `make run` | [REPORT.md](REPORT.md) |
+| 1 | structured extraction of support tickets (cloud vs local model) | `src/*.py`, `main.py` | `make run` | [REPORT_EXTRACTION.md](REPORT_EXTRACTION.md) |
 | 2 | RAG over the store's support corpus, evals, CI gates | `src/rag/` | `make rag` | [REPORT_RAG.md](REPORT_RAG.md) |
 | 3 | support agent with tools and its own MCP server | `src/agent/`, `src/mcp_server/` | `make agent` | [REPORT_AGENT.md](REPORT_AGENT.md) |
+| 4 | the agent as an HTTP service: Redis, worker, guardrails, tracing, metrics, alerts, fallback | `src/api/`, `src/guardrails/` | `docker compose up --build` | [REPORT.md](REPORT.md) |
 
 - Model: Claude Haiku 5.5 through the Anthropic SDK; embeddings and the reranker run locally (`.models/`).
 - Prompts live in `prompts/<area>/`, one file per version (`v1.md`, `v2.md` …) with a `CHANGELOG.md`; the version in

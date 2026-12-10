@@ -9,9 +9,14 @@ One request = one customer message. The loop calls the model, runs the tools it 
     timeout          the whole request: one last call without tools when little time is left; past it, nothing
     max_tool_calls   too many tool calls: one last call without tools
     refusal, max_tokens, model_error
+    blocked          the message was refused by code as a prompt injection; the model was not called
 
 After a soft limit the model gets one call without tools and an instruction to answer with what it has and say what
 it could not check: a partial result, not an endless search. The stop reason and every step go to the trace.
+
+With `on_event` set (the HTTP API's stream), the model calls are streamed and the callback gets the progress as it
+happens: {"type": "step"} before each model call, {"type": "text"} for every piece of text, {"type": "tool_call"}
+and {"type": "tool_result"} around each tool. Without it (the console, the evaluation) the calls are not streamed.
 """
 
 import asyncio
@@ -21,9 +26,12 @@ import os
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Awaitable, Callable
+
+from src.guardrails import injection, output, pii
 
 from . import config as C
+from .faults import MODEL as FAULT_MODEL
 from .memory import History, LongTermMemory, Turn, checked_line, checked_text, estimate_tokens, summarize
 from .tools import Context, ToolRegistry
 
@@ -41,7 +49,38 @@ WHY = {
     "model_error": {"uk": "мовна модель зараз недоступна", "en": "the language model is not available right now",
                     "de": "das Sprachmodell ist gerade nicht verfügbar"},
 }
+# The model provider is down (after the SDK's retries): asking a narrower question would not help, waiting would.
+MODEL_DOWN = {
+    "uk": "Не вдалося відповісти: мовна модель зараз недоступна. Спробуйте, будь ласка, за кілька хвилин.",
+    "en": "I could not answer: the language model is not available right now. Please try again in a few minutes.",
+    "de": "Ich konnte nicht antworten: Das Sprachmodell ist gerade nicht verfügbar. Bitte versuchen Sie es in ein paar "
+          "Minuten erneut.",
+}
+# The customer sent card or bank details: they were hidden before the model saw them, and the customer is told so.
+PII_WARNING = {
+    "uk": "Не надсилайте, будь ласка, дані картки чи рахунку в чат: ми їх приховали і не зберігаємо.",
+    "en": "Please do not send card or bank account details in the chat: we hid them and do not keep them.",
+    "de": "Bitte senden Sie keine Karten- oder Kontodaten im Chat: Wir haben sie ausgeblendet und speichern sie nicht.",
+}
 NOT_RUN = "Not run: the {why} limit of this request was reached. Answer with what you have."
+
+
+def model_error_kind(e: Exception) -> str:
+    """429, 5xx, timeout, connection, 4xx or other: what the provider did, for the metrics (after the SDK's retries)."""
+    import anthropic
+
+    from .faults import ServiceUnavailable
+    if isinstance(e, anthropic.RateLimitError):
+        return "429"
+    if isinstance(e, anthropic.APITimeoutError):          # a subclass of APIConnectionError
+        return "timeout"
+    if isinstance(e, anthropic.APIConnectionError):
+        return "connection"
+    if isinstance(e, anthropic.APIStatusError):
+        return "5xx" if e.status_code >= 500 else "4xx"
+    if isinstance(e, ServiceUnavailable):                 # FAULTS=model=503 / model=429
+        return "429" if e.status == 429 else "5xx"
+    return "other"
 
 
 def make_client():
@@ -51,7 +90,9 @@ def make_client():
     key = os.getenv("ANTHROPIC_API_KEY")
     if not key or key == "your-key-here":
         raise SystemExit("ANTHROPIC_API_KEY is not set: copy .env.example to .env and add your key")
-    return anthropic.AsyncAnthropic(api_key=key)
+    # the SDK retries a 429, a 5xx and a lost connection itself, with backoff (its default, made explicit); after
+    # that the error ends the request with an honest answer (stop model_error), never a crash
+    return anthropic.AsyncAnthropic(api_key=key, max_retries=C.MODEL_RETRIES)
 
 
 def cost(model: str, usage) -> float:
@@ -98,7 +139,8 @@ class Agent:
     def __init__(self, registry: ToolRegistry, customer: Customer, client=None, confirm=None, faults=None,
                  system_version: str = C.SYSTEM_VERSION, model: str = C.MODEL, effort: str | None = C.EFFORT,
                  limits: dict | None = None, trace_file=None, memory: LongTermMemory | None = None,
-                 history_max_tokens: int | None = None):
+                 history_max_tokens: int | None = None,
+                 on_event: Callable[[dict], Awaitable[None]] | None = None):
         self.registry, self.customer, self.client = registry, customer, client
         self.model, self.effort, self.system_version = model, effort, system_version
         self.ctx = Context(customer.customer_id, confirm=confirm)
@@ -111,6 +153,8 @@ class Agent:
         self.messages: list[dict] = []         # the current request: history + this request's steps
         self.session_id = uuid.uuid4().hex[:12]
         self.trace_file = trace_file
+        self.on_event = on_event               # progress for a stream (see the module docstring); None: no stream
+        self._first_text_ms: int | None = None   # of the current streamed call: when its first text arrived
         self.static_system = load_system(system_version)
 
     @property
@@ -144,12 +188,36 @@ class Agent:
             kwargs["tool_choice"] = {"type": "none"}
         if self.effort:
             kwargs["output_config"] = {"effort": self.effort}
-        return await asyncio.wait_for(self.client.messages.create(**kwargs), timeout)
+        if self.ctx.faults:          # FAULTS=model=error: the call fails before it is sent (src/agent/faults.py)
+            await self.ctx.faults.before(FAULT_MODEL, timeout)
+        if self.on_event is None:
+            return await asyncio.wait_for(self.client.messages.create(**kwargs), timeout)
 
-    async def ask(self, text: str) -> Result:
+        async def streamed():
+            t0 = time.perf_counter()
+            async with self.client.messages.stream(**kwargs) as stream:
+                async for event in stream:
+                    if event.type == "text":
+                        if self._first_text_ms is None:
+                            self._first_text_ms = round((time.perf_counter() - t0) * 1000)
+                        await self._emit({"type": "text", "text": event.text})
+                return await stream.get_final_message()
+        return await asyncio.wait_for(streamed(), timeout)
+
+    async def _emit(self, event: dict) -> None:
+        if self.on_event is not None:
+            await self.on_event(event)
+
+    async def ask(self, text: str, trace_id: str | None = None) -> Result:
         if self.client is None:
             self.client = make_client()
+        # personal data in the customer's message is replaced by labels before anything else sees it: the model, the
+        # history (kept in Redis by the API), memory, traces (src/guardrails/pii.py)
+        text, pii_found = pii.mask(text)
         lim = self.limits
+        # one request: the API passes the id of the HTTP request (src/api/tracing.py) and returns it; the trace is
+        # found by it
+        trace_id = trace_id or uuid.uuid4().hex[:16]
         started = time.perf_counter()
         spent_before_tools = self.ctx.spent_usd
         events: list[dict] = []
@@ -159,11 +227,18 @@ class Agent:
         forced: str | None = None          # why the last call is made without tools
         final_call_made = False
         checked: list[str] = []            # what this answer is based on, kept with the turn (short-term memory)
+        tool_texts: list[str] = []         # what this request's tools returned: the answer may repeat it
         # the request sees the past as plain turns; its own steps (thinking, tool calls) are added below
         self.messages = self.history.messages() + [{"role": "user", "content": text}]
         # The system prompt is fixed for the whole request: thinking blocks are bound to it, so a fact saved to memory
         # in the middle of a request (a return request) must not change it until the next request.
         self.request_system = self.system
+        # prompt injection in the message (src/guardrails/injection.py): a strong rule -> refused by code, the model is
+        # not called; weak rules -> the message goes on, marked in the trace
+        verdict = injection.check_message(text)
+        if verdict.action != "pass":
+            events.append({"type": "guardrail", "check": "input_injection", "action": verdict.action,
+                           "rules": verdict.rules})
 
         def spent() -> float:
             return model_cost + self.ctx.spent_usd - spent_before_tools
@@ -171,6 +246,10 @@ class Agent:
         next_call = 0.0      # expected cost of the next model call: it reads everything so far plus the tool results
 
         while True:
+            if verdict.blocked:
+                final_text, stop = injection.REFUSAL.get(self.customer.language, injection.REFUSAL["en"]), "blocked"
+                await self._emit({"type": "text", "text": final_text})
+                break
             elapsed = time.perf_counter() - started
             left = lim["timeout"] - elapsed
             # ---- limits, checked before every model call
@@ -195,6 +274,8 @@ class Agent:
 
             # ---- one model call
             steps += 1
+            await self._emit({"type": "step", "step": steps, "tools_offered": forced is None})
+            self._first_text_ms = None
             t0 = time.perf_counter()
             try:
                 resp = await self._call(tools=forced is None, timeout=max(1.0, left))
@@ -204,7 +285,8 @@ class Agent:
                 break
             except Exception as e:     # noqa: BLE001 - API errors end the request with a message, not a crash
                 stop = "model_error"
-                events.append({"type": "model_call", "step": steps, "error": f"{type(e).__name__}: {e}"[:500]})
+                events.append({"type": "model_call", "step": steps, "error": f"{type(e).__name__}: {e}"[:500],
+                               "kind": model_error_kind(e)})
                 break
             c = cost(self.model, resp.usage)
             model_cost += c
@@ -215,6 +297,7 @@ class Agent:
             uses = [b for b in resp.content if b.type == "tool_use"]
             events.append({"type": "model_call", "step": steps, "tools_offered": forced is None,
                            "stop_reason": resp.stop_reason, "ms": round((time.perf_counter() - t0) * 1000),
+                           **({"first_text_ms": self._first_text_ms} if self._first_text_ms is not None else {}),
                            "usage": block_to_dict(resp.usage), "cost_usd": round(c, 6), "text": "\n".join(texts),
                            "tool_uses": [{"id": u.id, "name": u.name, "input": u.input} for u in uses]})
             self.messages.append({"role": "assistant", "content": resp.content})
@@ -257,30 +340,50 @@ class Agent:
                     events.append({"type": "tool", "step": steps, "tool": u.name, "input": u.input, "ok": False,
                                    "error": f"not_run:{why}"})
                     continue
+                await self._emit({"type": "tool_call", "tool": u.name, "input": u.input})
                 res = await self.registry.execute(u.name, u.input, self.ctx)
+                await self._emit({"type": "tool_result", "tool": u.name, "ok": res.ok, "error": res.error})
                 tool_calls.append({"name": u.name, "input": u.input, "ok": res.ok, "error": res.error,
                                    "executed": res.executed})
                 if res.ok:
                     checked.append(checked_line(u.name, u.input, res.data))
                 events.append({"type": "tool", "step": steps, "input": u.input, **res.to_trace()})
+                events += [{"type": "guardrail", "step": steps, "tool": u.name, **g} for g in res.guardrail]
+                tool_texts.append(res.content)
                 results.append({"type": "tool_result", "tool_use_id": u.id, "content": res.content,
                                 **({"is_error": True} if not res.ok else {})})
                 if res.ok and u.name == "create_return_request" and self.memory:   # code writes memory, not the model
-                    d = res.data
-                    fact = self.memory.add("return_request", key=f"return:{d['return_id']}",
-                                           text=f"return request {d['return_id']} created for order {d['order_id']} "
-                                                f"({', '.join(d['items'])}, reason {d['reason']}), status {d['status']}")
+                    fact = remember_return(self.memory, res.data)
                     events.append({"type": "memory", "action": "fact_saved", "key": fact.key})
             self.messages.append({"role": "user", "content": results})
             next_call = next_call_cost()
 
         if not final_text:
             lang = self.customer.language if self.customer.language in PARTIAL else "en"
-            why = WHY.get(stop, WHY["model_error"])[lang]
-            final_text = PARTIAL[lang].format(why=why)
+            if stop == "model_error":
+                final_text = MODEL_DOWN[lang]
+            else:
+                final_text = PARTIAL[lang].format(why=WHY.get(stop, WHY["model_error"])[lang])
+        if not verdict.blocked:
+            # ---- the answer is checked by code before the customer sees it (src/guardrails/output.py)
+            said = [text, self.history.summary, self.memory.as_text() if self.memory else ""]
+            said += [x for t in self.history.turns for x in (t.user, t.assistant, *t.checked)]
+            got = output.check_answer(final_text, system=self.static_system, sources=tool_texts, said=said,
+                                      language=self.customer.language)
+            if got.changed:
+                final_text = got.text
+                events += [{"type": "guardrail", "where": "answer", **e} for e in got.events]
+                # a stream has already shown the model's text: the client replaces it with the checked one
+                await self._emit({"type": "replace", "text": final_text})
+        if pii_found["CARD"] or pii_found["IBAN"]:
+            note = PII_WARNING.get(self.customer.language, PII_WARNING["en"])
+            final_text = f"{final_text}\n\n{note}"
+            await self._emit({"type": "text", "text": f"\n\n{note}"})
 
         # ---- short-term memory: keep the turn as plain text; fold older turns into the summary past the limit
-        self.history.turns.append(Turn(text, final_text, checked=checked))
+        # a refused message is not kept: the next request would show it to the model
+        if not verdict.blocked:
+            self.history.turns.append(Turn(text, final_text, checked=checked))
         if self.history.needs_summary():
             old = self.history.turns[:-self.history.keep_turns]
             before = self.history.tokens()
@@ -299,13 +402,13 @@ class Agent:
 
         seconds = round(time.perf_counter() - started, 2)
         result = Result(final_text, stop, steps, tool_calls, round(spent(), 6), tokens_in, tokens_out, seconds)
-        result.trace = {"session": self.session_id, "time": dt.datetime.now().isoformat(timespec="seconds"),
+        result.trace = {"trace_id": trace_id, "session": self.session_id, "time": dt.datetime.now().isoformat(timespec="seconds"),
                         "customer": self.customer.customer_id, "model": self.model, "effort": self.effort,
                         "system_version": self.system_version, "limits": lim,
                         "faults": [f.__dict__ for f in self.ctx.faults.faults], "question": text,
                         "answer": final_text, "stop": stop, "steps": steps, "tool_calls": tool_calls,
                         "cost_usd": result.cost_usd, "input_tokens": tokens_in, "output_tokens": tokens_out,
-                        "seconds": seconds, "events": events,
+                        "seconds": seconds, "events": events, "pii_masked": dict(pii_found),
                         "memory": {"facts": [f.key for f in self.memory.facts] if self.memory else [],
                                    "history_turns": len(self.history.turns), "summary": self.history.summary}}
         self._write_trace(result.trace)
@@ -316,14 +419,21 @@ class Agent:
         if path is None:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(trace, ensure_ascii=False, default=str) + "\n")
+        with path.open("a", encoding="utf-8") as f:     # personal data never reaches a trace file
+            f.write(json.dumps(pii.mask_obj(trace), ensure_ascii=False, default=str) + "\n")
 
 
-def customer_profile(customer_id: str) -> Customer:
+def remember_return(memory: LongTermMemory, d: dict):
+    """A created return request becomes a fact in long-term memory (written by code, never by the model)."""
+    return memory.add("return_request", key=f"return:{d['return_id']}",
+                      text=f"return request {d['return_id']} created for order {d['order_id']} "
+                           f"({', '.join(d['items'])}, reason {d['reason']}), status {d['status']}")
+
+
+def customer_profile(customer_id: str, db=None) -> Customer:
     """The signed-in customer, as the application knows them (not something the model can choose)."""
     from src.mcp_server.db import connect_readonly
-    con = connect_readonly(C.ORDERS_DB)
+    con = connect_readonly(db or C.ORDERS_DB)
     try:
         row = con.execute("SELECT region, language FROM customers WHERE customer_id = ?", (customer_id,)).fetchone()
     finally:

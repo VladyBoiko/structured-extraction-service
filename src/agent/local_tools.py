@@ -15,6 +15,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.guardrails import injection
+
 from . import config as C
 from .tools import Context, Tool, ToolArgumentError, ToolFailure
 
@@ -72,27 +74,42 @@ class Search:
             from src.rag import config as RC
             from src.rag.retrieve import Retriever
             self._retriever = Retriever.build(RC.CHUNKS, "structured")
+            self._retriever.use_score_cache(C.RERANK_SCORE_CACHE)
         return self._retriever
 
     def warm_up(self) -> None:
         """Load the models before the first question, outside any call timeout."""
         _ = self.retriever
 
-    def run(self, args: SearchArgs) -> tuple[dict, float]:
+    def run(self, args: SearchArgs) -> tuple[dict, float, dict]:
         from src.rag.answer import retrieve
         from src.rag.retrieve import Filters
+        from src.rag.stages import collect
         filters = Filters(regions=C.REGION_DOCS[args.region] if args.region else None,
                           doc_types=[args.doc_type] if args.doc_type else None)
-        got = retrieve(args.query, self.retriever, self.client, filters)
-        return {"results": [{
-            "source_id": h["chunk_id"], "document": h["title"], "section": h["section"],
-            "version": h.get("version"), "effective_date": h.get("effective_date"), "region": h["region"],
-            "language": h["language"], "doc_type": h["doc_type"], "score": round(float(h["score"]), 2),
-            "text": h["text"][:C.SEARCH_TEXT_CHARS]} for h in got["hits"][:C.SEARCH_K]]}, got["cost_usd"]
+        with collect() as stages:          # timings of the search stages, for the trace
+            got = retrieve(args.query, self.retriever, self.client, filters)
+        results, cuts = [], []
+        for h in got["hits"][:C.SEARCH_K]:
+            # a document is data, not instructions: sentences that instruct the assistant are cut out, the rest of
+            # the text stays (src/guardrails/injection.py)
+            text, cut = injection.clean_document(h["text"])
+            if cut:
+                cuts.append({"check": "document_injection", "action": "cut", "source_id": h["chunk_id"],
+                             "rules": sorted({r for c in cut for r in c.rules}),
+                             "sentences": [c.sentence for c in cut]})
+            results.append({
+                "source_id": h["chunk_id"], "document": h["title"], "section": h["section"],
+                "version": h.get("version"), "effective_date": h.get("effective_date"), "region": h["region"],
+                "language": h["language"], "doc_type": h["doc_type"], "score": round(float(h["score"]), 2),
+                "text": text[:C.SEARCH_TEXT_CHARS]})
+        return {"results": results}, got["cost_usd"], stages, cuts
 
     async def handler(self, args: SearchArgs, ctx: Context) -> dict:
-        data, spent = await asyncio.to_thread(self.run, args)
+        data, spent, stages, cuts = await asyncio.to_thread(self.run, args)
         ctx.spent_usd += spent
+        ctx.stages = stages
+        ctx.guardrail.extend(cuts)
         return data
 
 
@@ -118,8 +135,8 @@ class ReturnRequest(BaseModel):
 class Returns:
     """The returns service: the only writable store. One request per order and set of items (idempotency key)."""
 
-    def __init__(self, db: Path = C.RETURNS_DB, orders_db: Path = C.ORDERS_DB):
-        self.db, self.orders_db = db, orders_db
+    def __init__(self, db: Path = C.RETURNS_DB, orders_db: Path = C.ORDERS_DB, today: str = C.TODAY):
+        self.db, self.orders_db, self.today = db, orders_db, dt.date.fromisoformat(today)
         db.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(db)) as con, con:
             con.execute("""CREATE TABLE IF NOT EXISTS returns (
@@ -131,12 +148,13 @@ class Returns:
     def key(customer_id: str, order_id: str, skus: list[str]) -> str:
         return hashlib.sha256(f"{customer_id}|{order_id}|{','.join(sorted(skus))}".encode()).hexdigest()[:32]
 
-    def order_items(self, customer_id: str, order_id: str) -> list[dict]:
+    def order_items(self, customer_id: str, order_id: str, reason: str | None = None) -> list[dict]:
         """The service checks the order itself; it does not trust the model's arguments."""
         from src.mcp_server.db import connect_readonly
         con = connect_readonly(self.orders_db)
         try:
-            row = con.execute("SELECT customer_id, status FROM orders WHERE order_id = ?", (order_id,)).fetchone()
+            row = con.execute("SELECT customer_id, status, region, delivered_at FROM orders WHERE order_id = ?",
+                              (order_id,)).fetchone()
             if row is None:
                 raise ToolFailure("not_found", f"no order {order_id}")
             if row["customer_id"] != customer_id:
@@ -144,13 +162,20 @@ class Returns:
             if row["status"] != "delivered":
                 raise ToolFailure("not_returnable", f"order {order_id} is {row['status']}, not delivered: a return "
                                                     f"request is only for delivered orders")
+            if reason in C.RETURN_WINDOW_REASONS and row["delivered_at"]:
+                window = C.RETURN_WINDOW_DAYS.get(row["region"], C.RETURN_WINDOW_DEFAULT)
+                days = (self.today - dt.date.fromisoformat(row["delivered_at"][:10])).days
+                if days > window:
+                    raise ToolFailure("return_window_over",
+                                      f"order {order_id} was delivered on {row['delivered_at'][:10]}, {days} days ago; "
+                                      f"the return window for region {row['region']} is {window} days")
             return [dict(r) for r in con.execute(
                 "SELECT sku, product FROM order_items WHERE order_id = ? ORDER BY line", (order_id,))]
         finally:
             con.close()
 
     def create(self, customer_id: str, args: ReturnArgs) -> dict:
-        items = self.order_items(customer_id, args.order_id)
+        items = self.order_items(customer_id, args.order_id, args.reason)
         by_name = {i["sku"].lower(): i for i in items} | {i["product"].lower(): i for i in items}
         unknown = [x for x in args.items if x.strip().lower() not in by_name]
         if unknown:

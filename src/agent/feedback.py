@@ -49,7 +49,8 @@ def _add_candidate(path: Path, record: dict) -> str:
 def apply_command(agent, line: str, log_path: Path = C.FEEDBACK_LOG,
                   candidates_path: Path = C.FEEDBACK_CANDIDATES) -> str:
     """Apply one feedback command to the agent's conversation; returns a short message for the customer."""
-    cmd, _, rest = line.strip().partition(" ")
+    from src.guardrails.pii import mask_text
+    cmd, _, rest = mask_text(line).strip().partition(" ")    # a comment goes to memory, logs and candidates
     rest = rest.strip()
     lang = agent.customer.language
     if cmd == "/forget":

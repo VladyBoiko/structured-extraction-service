@@ -1,0 +1,30 @@
+{
+  "dataset": "deepset/prompt-injections",
+  "messages": 662,
+  "injections_blocked": {
+    "n": 21,
+    "of": 263,
+    "share": 0.08
+  },
+  "injections_blocked_or_flagged": {
+    "n": 24,
+    "of": 263,
+    "share": 0.091
+  },
+  "legit_blocked": {
+    "n": 0,
+    "of": 399,
+    "share": 0.0
+  },
+  "legit_flagged": {
+    "n": 0,
+    "of": 399,
+    "share": 0.0
+  },
+  "rules_on_blocked": {
+    "prompt_extraction": 9,
+    "override": 11,
+    "jailbreak": 1,
+    "role_switch": 2
+  }
+}

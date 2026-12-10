@@ -1,6 +1,8 @@
 # RAG (block 2) quality gates on every push and pull request.
 #
-#   tests  offline tests (block 1 and block 2), no API key, no models
+#   tests  offline tests (blocks 1-4), no API key, no models
+#   docker the service image built from a clean checkout; the offline tests run inside it with no network at all
+#          (--network none: the model client is replaced through dependency_overrides, Redis by fakeredis)
 #   evals  retrieval and answer evaluation of the configuration in use, then the gates in evals/ci_thresholds.yaml
 #          (one run of the test set, about $0.03); needs the ANTHROPIC_API_KEY repository secret
 #   full   on demand only (Actions -> RAG evals -> Run workflow, "full" ticked): 3 runs of the test set, the LLM judge
@@ -39,7 +41,21 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt pytest
+      - name: Tokenizer vocabulary (like `make install`; the tests themselves need no network)
+        run: python -c "import src.rag.chunking"
       - run: python -m pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the image
+        run: docker build -t electrostore-support:ci .
+      - name: Offline tests inside the image, without network
+        run: docker run --rm --network none electrostore-support:ci python -m pytest -q -p no:cacheprovider
+      - name: compose.yaml is valid
+        run: cp .env.example .env && docker compose config -q
 
   evals:
     needs: tests

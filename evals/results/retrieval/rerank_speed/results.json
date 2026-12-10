@@ -1,0 +1,86 @@
+{
+  "questions": 16,
+  "configs": {
+    "20/8192": {
+      "candidates": 20,
+      "max_tokens": 8192,
+      "hit@1": 0.75,
+      "recall@5": 1.0,
+      "mrr@10": 0.875,
+      "ms": 4970,
+      "misses@5": []
+    },
+    "20/384": {
+      "candidates": 20,
+      "max_tokens": 384,
+      "hit@1": 0.75,
+      "recall@5": 1.0,
+      "mrr@10": 0.865,
+      "ms": 4626,
+      "misses@5": []
+    },
+    "20/256": {
+      "candidates": 20,
+      "max_tokens": 256,
+      "hit@1": 0.75,
+      "recall@5": 1.0,
+      "mrr@10": 0.875,
+      "ms": 2815,
+      "misses@5": []
+    },
+    "15/8192": {
+      "candidates": 15,
+      "max_tokens": 8192,
+      "hit@1": 0.812,
+      "recall@5": 1.0,
+      "mrr@10": 0.906,
+      "ms": 3742,
+      "misses@5": []
+    },
+    "15/384": {
+      "candidates": 15,
+      "max_tokens": 384,
+      "hit@1": 0.812,
+      "recall@5": 1.0,
+      "mrr@10": 0.906,
+      "ms": 3202,
+      "misses@5": []
+    },
+    "15/256": {
+      "candidates": 15,
+      "max_tokens": 256,
+      "hit@1": 0.75,
+      "recall@5": 1.0,
+      "mrr@10": 0.875,
+      "ms": 1815,
+      "misses@5": []
+    },
+    "10/8192": {
+      "candidates": 10,
+      "max_tokens": 8192,
+      "hit@1": 0.812,
+      "recall@5": 1.0,
+      "mrr@10": 0.906,
+      "ms": 2310,
+      "misses@5": []
+    },
+    "10/384": {
+      "candidates": 10,
+      "max_tokens": 384,
+      "hit@1": 0.812,
+      "recall@5": 1.0,
+      "mrr@10": 0.906,
+      "ms": 2083,
+      "misses@5": []
+    },
+    "10/256": {
+      "candidates": 10,
+      "max_tokens": 256,
+      "hit@1": 0.688,
+      "recall@5": 1.0,
+      "mrr@10": 0.844,
+      "ms": 1491,
+      "misses@5": []
+    }
+  }
+}

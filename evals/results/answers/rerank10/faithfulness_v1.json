@@ -1,0 +1,26 @@
+{
+  "faithfulness_prompt": "v1",
+  "answers": 96,
+  "claims": 190,
+  "quotes_verified": 1.0,
+  "claims_dropped_by_quote_check": 0,
+  "claims_supported": 1.0,
+  "answers_fully_supported": 1.0,
+  "unsupported": [],
+  "control_groups": {
+    "generated errors": {
+      "n": 12,
+      "right": 12
+    },
+    "subtle errors": {
+      "n": 13,
+      "right": 13
+    },
+    "correct restatements": {
+      "n": 6,
+      "right": 6
+    }
+  },
+  "controls_wrong": [],
+  "cost_usd": 0.02218
+}

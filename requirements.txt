@@ -21,3 +21,11 @@ numpy>=1.26
 
 # Block 3: agent and MCP server (mcp 2.x: MCPServer, not FastMCP)
 mcp>=2.3,<3
+
+# Block 4: the agent as an HTTP service
+fastapi>=0.115
+uvicorn>=0.30
+redis>=5.0              # conversations, pending actions, limits, cache
+arq>=0.26               # background jobs: a Redis queue and a worker (src/api/worker.py)
+prometheus-client>=0.20 # GET /metrics (src/api/metrics.py)
+fakeredis>=2.20         # tests only: Redis in memory
