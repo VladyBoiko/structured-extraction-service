@@ -49,6 +49,13 @@ WHY = {
     "model_error": {"uk": "мовна модель зараз недоступна", "en": "the language model is not available right now",
                     "de": "das Sprachmodell ist gerade nicht verfügbar"},
 }
+# The model provider is down (after the SDK's retries): asking a narrower question would not help, waiting would.
+MODEL_DOWN = {
+    "uk": "Не вдалося відповісти: мовна модель зараз недоступна. Спробуйте, будь ласка, за кілька хвилин.",
+    "en": "I could not answer: the language model is not available right now. Please try again in a few minutes.",
+    "de": "Ich konnte nicht antworten: Das Sprachmodell ist gerade nicht verfügbar. Bitte versuchen Sie es in ein paar "
+          "Minuten erneut.",
+}
 # The customer sent card or bank details: they were hidden before the model saw them, and the customer is told so.
 PII_WARNING = {
     "uk": "Не надсилайте, будь ласка, дані картки чи рахунку в чат: ми їх приховали і не зберігаємо.",
@@ -65,7 +72,9 @@ def make_client():
     key = os.getenv("ANTHROPIC_API_KEY")
     if not key or key == "your-key-here":
         raise SystemExit("ANTHROPIC_API_KEY is not set: copy .env.example to .env and add your key")
-    return anthropic.AsyncAnthropic(api_key=key)
+    # the SDK retries a 429, a 5xx and a lost connection itself, with backoff (its default, made explicit); after
+    # that the error ends the request with an honest answer (stop model_error), never a crash
+    return anthropic.AsyncAnthropic(api_key=key, max_retries=C.MODEL_RETRIES)
 
 
 def cost(model: str, usage) -> float:
@@ -332,8 +341,10 @@ class Agent:
 
         if not final_text:
             lang = self.customer.language if self.customer.language in PARTIAL else "en"
-            why = WHY.get(stop, WHY["model_error"])[lang]
-            final_text = PARTIAL[lang].format(why=why)
+            if stop == "model_error":
+                final_text = MODEL_DOWN[lang]
+            else:
+                final_text = PARTIAL[lang].format(why=WHY.get(stop, WHY["model_error"])[lang])
         if not verdict.blocked:
             # ---- the answer is checked by code before the customer sees it (src/guardrails/output.py)
             said = [text, self.history.summary, self.memory.as_text() if self.memory else ""]

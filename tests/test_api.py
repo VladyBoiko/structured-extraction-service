@@ -1110,3 +1110,103 @@ def test_arq_does_not_log_a_jobs_arguments():
             root.addHandler(h)
         root.setLevel(level)
         logging.getLogger("arq.worker").setLevel(logging.NOTSET)
+
+
+# ---------------------------------------------------------------- fallback when the model provider is down
+def provider_error(status):
+    """The errors the Anthropic SDK raises after its own retries (2, with backoff) are used up."""
+    import anthropic
+    import httpx2
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    if status == "connection":
+        return anthropic.APIConnectionError(request=request)
+    if status == "timeout":
+        return anthropic.APITimeoutError(request=request)
+    cls = {429: anthropic.RateLimitError, 500: anthropic.InternalServerError, 503: anthropic.InternalServerError,
+           529: anthropic.InternalServerError}[status]
+    return cls(f"Error code: {status}", response=httpx2.Response(status, request=request), body=None)
+
+
+PROVIDER_DOWN = [429, 500, 503, 529, "connection", "timeout"]
+
+
+@pytest.mark.parametrize("status", PROVIDER_DOWN)
+def test_a_provider_error_is_an_honest_answer_not_a_500(env, status):
+    env.model.fail = provider_error(status)
+    r = env.client.post("/v1/chat", json={"message": "Скільки днів на повернення?"}, headers=H1)
+    body = r.json()
+    assert r.status_code == 200 and body["stop"] == "model_error" and body["cost_usd"] == 0
+    assert "мовна модель зараз недоступна" in body["answer"] and "за кілька хвилин" in body["answer"]
+    assert "уточніть" not in body["answer"]                        # a narrower question would not help
+    assert cache_keys(env) == []                                   # an error is never cached
+    env.model.fail = None                                          # the provider is back: the conversation goes on
+    script(env, text("30 днів."))
+    again = env.client.post("/v1/chat", json={"message": "А для навушників?", "session_id": body["session_id"]},
+                            headers=H1)
+    assert again.status_code == 200 and again.json()["stop"] == "final"
+
+
+def test_the_answer_is_in_the_customers_language(env):
+    env.model.fail = provider_error(503)
+    body = env.client.post("/v1/chat", json={"message": "How many days do I have to return?"}, headers=H2).json()
+    assert body["stop"] == "model_error"
+    from src.agent.agent import customer_profile
+    lang = customer_profile("c02", env.rt.orders_db).language
+    assert {"uk": "мовна модель", "en": "language model", "de": "Sprachmodell"}[lang] in body["answer"]
+
+
+def test_the_stream_ends_with_done_when_the_provider_is_down(env):
+    env.model.fail = provider_error(503)
+    with env.client.stream("POST", "/v1/chat/stream", json={"message": "Привіт"}, headers=H1) as r:
+        r.read()
+    ev = events(r)
+    assert r.status_code == 200 and ev[0][0] == "start" and ev[-1][0] == "done"
+    assert ev[-1][1]["stop"] == "model_error" and "error" not in [name for name, _ in ev]
+    assert "мовна модель зараз недоступна" in ev[-1][1]["answer"]
+
+
+def test_a_provider_error_after_a_tool_call_keeps_the_conversation(env):
+    script(env, tool("list_orders", {}))
+    env.model.responses.append(None)                               # the second call fails
+
+    async def second_fails(**kw):
+        nxt = env.model._next(kw)
+        if nxt is None:
+            raise provider_error(503)
+        return nxt
+    env.model.create = second_fails
+    body = env.client.post("/v1/chat", json={"message": "Мої замовлення?"}, headers=H1).json()
+    assert body["stop"] == "model_error" and [t["name"] for t in body["tool_calls"]] == ["list_orders"]
+    assert body["cost_usd"] > 0                                     # the first call was paid and is counted
+
+
+def test_a_cached_answer_is_served_while_the_provider_is_down(env):
+    script(env, tool("search_docs", SEARCH_UA), text(DOC_ANSWER))
+    ask_docs(env)                                                   # answered and cached while the model worked
+    env.model.fail = provider_error(503)
+    sent = len(env.model.sent)
+    body = ask_docs(env)
+    assert body["cached"] and body["answer"] == DOC_ANSWER and len(env.model.sent) == sent
+
+
+def test_the_model_hangs_the_request_ends_in_its_time_limit(env, monkeypatch):
+    import asyncio
+    import time
+    monkeypatch.setattr(AC, "REQUEST_TIMEOUT", 2.0)
+
+    async def hang(**kw):
+        await asyncio.sleep(30)
+    env.model.create = hang
+    t0 = time.perf_counter()
+    body = env.client.post("/v1/chat", json={"message": "Привіт"}, headers=H1).json()
+    assert time.perf_counter() - t0 < 10
+    assert body["stop"] == "timeout" and "минув час" in body["answer"]
+
+
+@pytest.mark.parametrize("spec", ["model=503", "model=429", "model=error"])
+def test_the_model_fault_flag_gives_the_same_fallback(env, spec):
+    """FAULTS=model=503 in Docker shows the fallback live, at no cost (README, Failover)."""
+    from src.agent.faults import Faults
+    env.rt.faults = Faults.parse(spec)
+    r = env.client.post("/v1/chat", json={"message": "Привіт"}, headers=H1)
+    assert r.status_code == 200 and r.json()["stop"] == "model_error" and env.model.sent == []

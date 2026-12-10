@@ -23,6 +23,7 @@ BUDGET_USD = 0.02                      # per request: model calls + query transl
 SOFT_BUDGET_SHARE = 0.8                # from here on: one last call without tools
 CHARS_PER_TOKEN = 2                    # to estimate the next call from tool results (Ukrainian text is dense)
 REQUEST_TIMEOUT = 150.0                # seconds for the whole request
+MODEL_RETRIES = 2                      # the Anthropic SDK's own retries of a model call (429, 5xx, connection)
 FINAL_CALL_RESERVE = 20.0              # seconds kept for the last call without tools
 TRACES_DIR = ROOT / "data" / "agent" / "traces"   # one JSON line per request
 # ---------------------------------------------------------------- memory (src/agent/memory.py)

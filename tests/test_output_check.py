@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from src.agent.agent import load_system
 from src.guardrails.output import LEAK_REFUSAL, LINK_REMOVED, ORDER_HIDDEN, check_answer, leaked_run
 
@@ -81,7 +83,10 @@ def test_saved_block3_answers_pass_unchanged():
     """Replays the saved block 3 traces: every answer passes unchanged (994 answers when this was written)."""
     from collections import defaultdict
     from src.agent import config as C
-    files = sorted((C.ROOT / "evals" / "results" / "agent").glob("*/traces.jsonl"))
+    results = C.ROOT / "evals" / "results"
+    if not results.exists():     # the service image leaves the saved results out (.dockerignore); CI's tests job,
+        pytest.skip("no evals/results here (the Docker image)")   # on the full checkout, runs this test
+    files = sorted((results / "agent").glob("*/traces.jsonl"))
     changed, n = [], 0
     for f in files:
         sessions = defaultdict(list)

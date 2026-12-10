@@ -994,6 +994,88 @@ Every intervention is a `guardrail` event in the request's trace (`input_injecti
 - **Tool results are not masked before the model**: the customer's own order data has to reach the model to answer.
   They are masked in traces and logs.
 
+## Architecture
+
+One request, from the customer to the answer, by layer. Solid arrows: the request; dotted: what is written on the
+side (traces, logs, metrics) and the background job.
+
+```mermaid
+flowchart LR
+    client(["customer app<br/>X-API-Key"])
+
+    subgraph gateway["gateway: src/api/"]
+        api["FastAPI<br/>/v1/chat (JSON), /v1/chat/stream (SSE)<br/>Pydantic: bad input = 422"]
+        limits["key = customer<br/>rate limit, daily budget: 429"]
+        cache["answer cache<br/>document answers only"]
+        actions["/v1/actions/id/confirm<br/>the person's yes"]
+        handoff["/v1/sessions/id/handoff: 202<br/>/v1/jobs/id"]
+    end
+
+    subgraph reasoning["reasoning: src/agent/, src/guardrails/"]
+        gin["input guardrails<br/>PII masked, injection rules"]
+        agent["agent loop, Claude Haiku 5.5<br/>limits: steps, tool calls, $, time"]
+        gout["output check by code<br/>leaks, other orders, links"]
+        tools["tool registry<br/>schemas, timeouts, retries of read-only tools"]
+    end
+
+    subgraph retrieval["retrieval: src/rag/ (block 2)"]
+        search["search_docs<br/>query translation, Qdrant vectors + BM25<br/>RRF, bge-m3 reranker (local)"]
+    end
+
+    subgraph services["store services"]
+        mcp["orders MCP server<br/>list_orders, get_order, get_tracking"]
+        returns["create_return_request<br/>return window checked in code"]
+    end
+
+    subgraph memory["memory"]
+        redis[("Redis<br/>sessions, pending actions,<br/>limits, cache, job queue")]
+        longterm[("long-term memory<br/>data/agent/memory/<br/>written by code")]
+    end
+
+    subgraph failover["failover"]
+        retry["SDK retries: 429, 5xx<br/>then an honest answer, not 500"]
+        faults["FAULTS flag<br/>model=503, get_order=timeout ..."]
+    end
+
+    subgraph background["background: src/api/worker.py"]
+        worker["arq worker<br/>ticket by block 1 extraction"]
+        opq[("operator queue")]
+    end
+
+    subgraph observability["observability"]
+        obs["trace_id in every log line and trace<br/>/metrics, alerts.yaml, /alerts"]
+    end
+
+    client --> api --> limits --> cache
+    cache -->|miss| gin --> agent
+    agent <--> tools
+    tools --> search
+    tools --> mcp
+    tools -.->|only after confirm| returns
+    actions --> returns
+    agent --> gout --> api
+    agent <--> retry
+    api <--> redis
+    agent <--> longterm
+    handoff -.->|job| redis
+    redis -.->|job| worker --> opq
+    api -.-> obs
+    agent -.-> obs
+    worker -.-> obs
+    faults -.-> tools
+    faults -.-> agent
+```
+
+| layer | what it does | code |
+|---|---|---|
+| gateway | API keys bound to customers, rate limit and daily budget per key, answer cache, SSE, the confirm endpoint for actions, the background job | [src/api/](src/api/) |
+| reasoning | the agent loop with its limits; guardrails before the model (PII, injection) and after it (the answer checked by code) | [src/agent/](src/agent/), [src/guardrails/](src/guardrails/) |
+| retrieval | hybrid search over the store's documents with a local reranker | [src/rag/](src/rag/) |
+| memory | the conversation and pending actions in Redis (a restart keeps them); facts about the customer on disk, written by code only | [src/api/store.py](src/api/store.py), [src/agent/memory.py](src/agent/memory.py) |
+| failover | retries of the model call and of read-only tools; an honest answer when the provider is down; fault flags to test it | [src/agent/agent.py](src/agent/agent.py), [src/agent/faults.py](src/agent/faults.py) |
+| background | the handoff to an operator: a queued job, its own process | [src/api/worker.py](src/api/worker.py) |
+| observability | one trace_id per request, metrics, alerts | [src/api/tracing.py](src/api/tracing.py), [src/api/metrics.py](src/api/metrics.py), [src/api/alerts.py](src/api/alerts.py) |
+
 ## Observability
 
 The HTTP service ([src/api/](src/api/)) has three tools for seeing what it does: one id per request through every
@@ -1085,3 +1167,40 @@ then `get_order`; $0.00172, 11.3 s and 2.2 s) and a handoff of that conversation
 for each job, which printed the job's arguments: the session, the customer id, a hash of the key and the customer's
 reason in their own words. arq's per-job INFO lines are now off; the worker's own job lines carry the job id and the
 trace_id instead.
+
+## Failover: when the model provider is down
+
+The service has one model provider (Anthropic). When it fails, the service degrades honestly instead of answering
+500 ([src/agent/agent.py](src/agent/agent.py), [src/api/app.py](src/api/app.py)):
+
+| what happens | what the service does |
+|---|---|
+| 429, 5xx (500, 503, 529 overloaded), a lost connection | the Anthropic SDK retries the call twice with backoff (`MODEL_RETRIES` in [src/agent/config.py](src/agent/config.py)) |
+| still failing after the retries | the turn ends with `stop: model_error`: HTTP 200, an answer in the customer's language ("the language model is not available right now, please try again in a few minutes"), nothing paid for the failed call |
+| the model does not answer in time | the request's own time limit (150 s) ends it: `stop: timeout`, the same kind of answer |
+| the stream | ends with its normal `done` event carrying that answer; never a broken connection |
+| a question already in the answer cache | answered from the cache: the model is not needed (only document answers without personal data are cached) |
+| the failure came after a tool call | the tool's result stays in the trace and the spent cost is counted; the conversation is kept, the next message goes on with it |
+
+An error answer is never cached. A failed turn counts toward the `high_error_rate` alert (see Alerts), so the operator
+learns about the outage from the log line, not from a customer.
+
+Not done: a second model or provider. Another Claude model is behind the same provider and would fail with it; another
+provider means another key, other prompts and the evals of blocks 2–3 run again on it.
+
+Checked by tests ([tests/test_api.py](tests/test_api.py), "fallback when the model provider is down"): the SDK's 429,
+500, 503, 529, connection and timeout errors; the answer in the customer's language; the stream; a failure after a
+tool call; a cached answer while the provider is down; a model that hangs. Live, with no cost:
+
+```bash
+FAULTS=model=503 docker compose up -d api       # every model call fails as if the provider answered 503
+curl -s -X POST http://127.0.0.1:8000/v1/chat -H "X-API-Key: <key>" -H "Content-Type: application/json" \
+     -d '{"message": "Скільки днів на повернення?"}'
+docker compose up -d api                        # back to normal
+```
+
+Checked in Docker on 2026-12-10: `/v1/chat` answered 200, `stop: model_error`, $0, with "Не вдалося завершити
+перевірку: мовна модель зараз недоступна. Спробуйте, будь ласка, ще раз або уточніть питання."; `/v1/chat/stream`
+sent `start`, `step`, `done`. That text asked to narrow the question, which does not help when the model is down; it
+is now "Не вдалося відповісти: мовна модель зараз недоступна. Спробуйте, будь ласка, за кілька хвилин." (the other
+languages likewise; a time or cost limit keeps the old text).
