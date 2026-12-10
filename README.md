@@ -14,6 +14,61 @@ compared on field accuracy, share of valid answers, latency and cost.
 > [The support service over HTTP](#the-support-service-over-http-block-4) and the sections after it; its report
 > (benchmark, cost, the optimisation, guardrail checks) is [REPORT.md](REPORT.md).
 
+## Why this product
+
+**The user** is a customer of an online electronics store that sells in Ukraine, Germany, Austria, Switzerland and
+other countries. They write to support in Ukrainian, German or English, often mixed, and want one of three things: a
+rule (can I return this, how long is the warranty, what does delivery cost), their own order (where is it, what did I
+buy), or an action (start a return). The store is fictional; its 51 documents and orders are synthetic but built like
+a real shop's: policies per country, laws, spec sheets, outdated FAQ pages left online.
+
+**The problem.** Most of these contacts repeat, and each one costs an operator's time:
+
+| | Public estimate | Source |
+|---|---|---|
+| delivery status and returns among e-commerce support queries | about half (30% + 21%) | Parcel Perform, citing eDesk ([glossary](https://www.parcelperform.com/glossary/customer-service)) |
+| cost of one contact, assisted (operator) vs self-service | median $13.50 vs $1.84 (2024) | Gartner ([abstract](https://www.gartner.com/en/documents/5164231)) |
+| customers who expect to reach support at any hour | 64% | CM.com survey, 7,078 people, 2022 ([page](https://www.cm.com/en-gb/speed-customer-service/)) |
+| customers who prefer a good answer to a fast one | 7 in 10 | the same survey |
+
+These are **assumptions** for this project, not the store's data: the figures come from vendors' and analysts' surveys
+that define the categories differently, and the store has no real traffic.
+
+**Why simpler tools are not enough.** An FAQ page or a keyword search can return a passage, but here the right answer
+depends on the customer's country (a return window differs between Ukraine and Germany), the document's date (outdated
+FAQ pages still contain old rules), and the language (a German law answers a Ukrainian question). A search cannot read
+the customer's orders, cannot start a return, and cannot say "the documents do not cover this" when its best passage is
+merely similar. How much the simpler tool loses is measured on the same questions in
+[Compared with a plain FAQ search](REPORT.md#8-compared-with-a-plain-faq-search): a search alone passes 0.26–0.36 of block 2's 39 questions, the RAG answer 0.90, and a search answers all 4 questions the documents do not cover.
+
+**What the service does.**
+- Answers rules only from the store's documents, for the customer's region, in their language, with sources; says it
+  does not know when the documents do not cover a question (block 2: 0 made-up answers on 39 questions × 3 runs).
+- Reads only the signed-in customer's orders and tracking; the key, not the model, decides whose data it sees.
+- Starts a return only after the customer's "yes", checked in code.
+- Hands a conversation to an operator with the ticket already structured (category, priority, requested action),
+  so the operator does not read the whole chat (block 1).
+
+**What it costs, against the estimate above.** One agent turn costs about $0.001 in model calls ($1.006 per 1,000
+requests, [REPORT.md](REPORT.md)); a conversation of three turns about $0.003, a hand-off adds one extraction call.
+Even if only part of the repeated contacts end without an operator, each of them replaces a contact estimated at
+$13.50. Not counted: hosting, the operator's time on hand-offs, and keeping the documents up to date, which the
+answers depend on.
+
+**How success is measured.** Most of it is in `/metrics` already (see [Observability](#observability)):
+
+| Goal | Measure | Now |
+|---|---|---|
+| contacts that end without an operator | conversations without a hand-off (hand-offs: `support_jobs_total`) | the share needs real traffic |
+| no made-up rules | "don't know" when the documents have no answer; made-up answers on the test set | `support_doc_turns_total{found}`; block 2: 0 made-up answers |
+| correct answers | block 2 answers, block 3 tasks | pass 0.889 on 39 questions; 0.963 on 36 tasks ([REPORT.md](REPORT.md)) |
+| fast enough | time to the whole answer, p50 / p95 | 6.4 s / 18.8 s in the benchmark, Docker, one request at a time ([REPORT.md](REPORT.md)) |
+| cheap | model cost per 1,000 requests | $1.006 |
+
+**Limits.** The service does not take payments, change orders or decide disputed cases: those go to an operator.
+It knows only what is in the documents, so an outdated document gives an outdated answer. Answers take seconds, not
+milliseconds, because each one runs a search and one or more model calls.
+
 ## Input
 
 `data/texts/` holds 75 synthetic tickets, one `<id>.txt` file each. They are deliberately messy: different lengths, typos,

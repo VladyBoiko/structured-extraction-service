@@ -1,0 +1,387 @@
+{
+  "pass": 0.359,
+  "decision": 0.821,
+  "false_not_found": 0.086,
+  "answered_unanswerable": 1.0,
+  "facts": 0.625,
+  "traps": 0.188,
+  "source_hit": 0.75,
+  "source_precision": 0.75,
+  "retrieval_hit": 0.686,
+  "language": 0.872,
+  "id_leak": 0.0,
+  "dropped_claims": 0,
+  "status": {
+    "answered": 36,
+    "not_found": 3
+  },
+  "cost_per_1000": 0.0,
+  "cost_per_1000_answered": 0.0,
+  "latency_ms_p50": 0,
+  "latency_ms_p95": 0,
+  "input_tokens_avg": 0,
+  "output_tokens_avg": 0,
+  "total_cost_usd": 0.0,
+  "ci95": {
+    "pass": [
+      0.231,
+      0.538
+    ],
+    "decision": [
+      0.692,
+      0.923
+    ],
+    "false_not_found": [
+      0.0,
+      0.171
+    ]
+  },
+  "by_type": {
+    "answerable": {
+      "questions": 11,
+      "pass": 0.273
+    },
+    "partial": {
+      "questions": 3,
+      "pass": 0.333
+    },
+    "trap": {
+      "questions": 21,
+      "pass": 0.476
+    },
+    "unanswerable": {
+      "questions": 4,
+      "pass": 0.0
+    }
+  },
+  "by_language": {
+    "de": {
+      "questions": 8,
+      "pass": 0.375
+    },
+    "en": {
+      "questions": 11,
+      "pass": 0.545
+    },
+    "mixed": {
+      "questions": 1,
+      "pass": 1.0
+    },
+    "uk": {
+      "questions": 19,
+      "pass": 0.211
+    }
+  },
+  "per_question": {
+    "t01": {
+      "passed_runs": 1,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t02": {
+      "passed_runs": 1,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t03": {
+      "passed_runs": 1,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t04": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t05": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t06": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t07": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t08": {
+      "passed_runs": 1,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t09": {
+      "passed_runs": 1,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t10": {
+      "passed_runs": 1,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t11": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t12": {
+      "passed_runs": 1,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t13": {
+      "passed_runs": 1,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t14": {
+      "passed_runs": 1,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t15": {
+      "passed_runs": 1,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t16": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t17": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "not_found"
+      ]
+    },
+    "t18": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t19": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t20": {
+      "passed_runs": 1,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t21": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t22": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t23": {
+      "passed_runs": 1,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t24": {
+      "passed_runs": 1,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t25": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t26": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t27": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t28": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "not_found"
+      ]
+    },
+    "t29": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t30": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t31": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t32": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t33": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t34": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t35": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t36": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t37": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t38": {
+      "passed_runs": 1,
+      "runs": 1,
+      "statuses": [
+        "answered"
+      ]
+    },
+    "t39": {
+      "passed_runs": 0,
+      "runs": 1,
+      "statuses": [
+        "not_found"
+      ]
+    }
+  },
+  "always_pass": 14,
+  "unstable": [],
+  "always_fail": [
+    "t04",
+    "t05",
+    "t06",
+    "t07",
+    "t11",
+    "t16",
+    "t17",
+    "t18",
+    "t19",
+    "t21",
+    "t22",
+    "t25",
+    "t26",
+    "t27",
+    "t28",
+    "t29",
+    "t30",
+    "t31",
+    "t32",
+    "t33",
+    "t34",
+    "t35",
+    "t36",
+    "t37",
+    "t39"
+  ],
+  "prompt_version": "faq search (rerank), no model",
+  "model": "none",
+  "effort": "-",
+  "runs": 1,
+  "questions": 39,
+  "seconds": 70,
+  "variant": "rerank",
+  "min_rerank_score": -6.0
+}

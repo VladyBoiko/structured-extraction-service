@@ -142,3 +142,51 @@ In Docker on 2026-12-10:
 - The input rules catch about a third of outside attacks; the effect of the rest is limited by code (session-bound
   orders, the person's yes, the answer check), not prevented.
 - The return window is the only return rule in code; the return reason comes from the model.
+
+## 8. Compared with a plain FAQ search
+
+Would a search box without a model do? `python -m src.rag.faq_baseline` shows each of the 39 questions of
+[evals/testset.yaml](evals/testset.yaml) to a search, takes the best passage as the answer and scores it with block 2's
+own deterministic checks ([src/rag/answer_eval.py](src/rag/answer_eval.py)). Two searches, no model, no cost:
+
+- **BM25**: keyword search over the current documents, as a site search would do it;
+- **our search + threshold**: block 2's vector + BM25 search and reranker, and "nothing found" when the best reranker
+  score is under -6.0 (the threshold of block 2). The query translation is left out, because it calls the model.
+
+The checks favour the search: a passage passes when the fact is anywhere in its ~300 tokens, while the RAG answer has
+to state it; and the "source id shown to the customer" check is off for passages (product names such as "S23" match
+it). Results: [evals/results/baseline_faq/v1/](evals/results/baseline_faq/v1/comparison.md), one run (the search is
+deterministic); RAG: block 2's final configuration, `evals/results/answers/v2-threshold`, 3 runs.
+
+| 39 questions | FAQ search, BM25 | our search + threshold | RAG (block 2) |
+|---|---|---|---|
+| **passes every check** | **0.26** | **0.36** | **0.90** |
+| key facts present (answered, answerable) | 0.38 | 0.62 | 0.97 |
+| an outdated or wrong value in the answer | 0.12 | 0.19 | 0.00 |
+| the answer comes from an expected document | 0.41 | 0.75 | 0.94 |
+| in the customer's language | 0.97 | 0.87 | 1.00 |
+| "don't know" although the documents answer it | 0.03 | 0.09 | 0.06 |
+| **answers a question the documents do not answer** | **4 of 4** | **4 of 4** | **0** |
+
+What it shows:
+
+- **The model is most of the quality:** 0.26–0.36 of the questions pass with a search alone, 0.90 with the model on
+  top of the same search, although the checks are easier for the search.
+- **A search cannot say "I don't know".** On the 4 questions the documents do not answer, both searches showed a
+  similar but wrong passage (a service centre page, a partner programme, a privacy notice). The reranker scores of
+  those passages were -2.1 to -5.0, above the threshold: it is set low so that real questions are not refused, and in
+  the RAG pipeline the model decides that a passage does not answer the question. A higher threshold would also refuse
+  answerable questions; it was not tried here.
+- **Outdated rules:** the search shows an old value in 12–19% of its answers, because the passage that matches best is
+  often the outdated FAQ page; the RAG answer names the current rule.
+- **Language:** our search finds passages by meaning, so it shows a German or English passage to a Ukrainian question
+  more often (0.87) than the keyword search (0.97), which finds words of the question's own language.
+- **What a search cannot do at all:** of block 3's 36 agent tasks, 29 need the customer's orders, a return with the
+  person's yes, a conversation with memory, or the agent's handling of failed tools and limits. 7 are single questions
+  without the customer's data (a01–a05, a31, a32).
+
+The cost of the difference: the RAG answer costs $0.0005 per question in model calls and adds the model's time to the
+search's (p50 1.5 s, p95 4.7 s in block 2's run); the search costs nothing and takes 1 ms (BM25) or 1.8 s at p50
+(with the reranker on CPU). For this store's questions the search's answers are
+wrong or incomplete two times out of three, so the model is worth its cost here; for a shop whose rules fit one FAQ
+page in one language, a search could be enough.

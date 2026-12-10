@@ -63,6 +63,7 @@ earlier one:
 | `results/answers/v2-prompt`, `v2-lang`, `v2-faq`, `v2-translation`, `v2-outdated-faq` | one fix added at a time |
 | `results/answers/v2-threshold` | the final configuration (also `evals/baseline.json`) |
 | `results/judge/calibration_v1`, `calibration_v2`, `holdout_v2` | the judge against the human labels |
+| `results/baseline_faq/v1` | the same 39 questions shown to a plain search with no model (BM25; our search + threshold), the best passage scored as the answer with the same checks: `python -m src.rag.faq_baseline`, see [REPORT.md](../REPORT.md#8-compared-with-a-plain-faq-search) |
 
 ## Agent tasks (block 3)
 
