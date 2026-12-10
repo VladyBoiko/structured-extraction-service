@@ -1272,3 +1272,22 @@ def test_dont_know_turns_are_counted_from_the_search_scores(env):
     assert m("support_doc_turns_total", found="yes") + m("support_doc_turns_total", found="no") == 2
     events = [t for t in trace_lines(env) if t.get("question") == "Чи доставляєте на Марс?"][0]["events"]
     assert [e["best_score"] for e in events if e.get("tool") == "search_docs"] == [-9.5]
+
+
+# ---------------------------------------------------------------- the demo page
+def test_the_demo_page_loads_without_a_key_and_holds_none(env):
+    r = env.client.get("/demo")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
+    page = r.text
+    for endpoint in ("/v1/me", "/v1/chat/stream", "/v1/actions/", "\"confirm\"", "\"decline\"", "/handoff", "/alerts",
+                     "/metrics"):
+        assert endpoint in page, endpoint
+    assert KEY_C01 not in page and KEY_C02 not in page and "sk-ant" not in page
+    assert "innerHTML" not in page and "insertAdjacentHTML" not in page   # the service's text goes in as text
+    assert "localStorage" not in page                                        # keys live in the tab only
+
+
+def test_me_tells_which_customer_the_key_signs_in_as(env):
+    assert env.client.get("/v1/me").status_code == 401
+    assert env.client.get("/v1/me", headers=H1).json()["customer_id"] == "c01"
+    assert env.client.get("/v1/me", headers=H2).json()["customer_id"] == "c02"

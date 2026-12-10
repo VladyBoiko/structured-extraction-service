@@ -8,6 +8,8 @@
     GET  /v1/jobs/{job_id}               the state of a background job and its result
     GET  /metrics                        the service's metrics, Prometheus text format (src/api/metrics.py)
     GET  /alerts                         the alert rules and which of them fire now (src/api/alerts.py)
+    GET  /v1/me                          which customer this API key signs in as (for the demo page)
+    GET  /demo                           a demo page: the customer's chat and the operator's panel (src/api/static/)
     GET  /health                         the process is up
     GET  /ready                          the models are loaded and Redis answers
 
@@ -33,7 +35,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from fastapi import Depends, FastAPI, Header, Path, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from redis.exceptions import RedisError
 
 from src.agent.agent import Agent, customer_profile, remember_return
@@ -61,6 +63,7 @@ ACTION_ID = r"^act_[0-9a-f]{16}$"
 SESSION_ID = r"^[0-9a-f]{12}$"
 JOB_ID = r"^handoff-[0-9a-f]{12}-\d{1,4}$"
 JOB_OWNER = "es:job:{}"
+DEMO_PAGE = C.ROOT_API / "static" / "demo.html"
 
 
 class ApiError(Exception):
@@ -356,6 +359,19 @@ def create_app(load_runtime: bool = True, api_keys: dict[str, str] | None = None
         await check_alerts(rt)
         status = rt.alerts.status()
         return {"firing": [a["alert"] for a in status if a["state"] == "firing"], "alerts": status}
+
+    @app.get("/demo", include_in_schema=False)
+    async def demo():
+        """A page for showing the service: it calls the same endpoints as any client, with a key typed into the
+        page (kept in the browser tab only). The page holds no key and no data; like /docs it needs none to load."""
+        return FileResponse(DEMO_PAGE, media_type="text/html; charset=utf-8",
+                            headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
+
+    @app.get("/v1/me")
+    async def me(caller: Caller = Depends(current_caller), rt: Runtime = Depends(get_runtime)):
+        """Which customer this key signs in as: the demo page shows it next to the chat."""
+        c = customer_profile(caller.customer_id, rt.orders_db)
+        return {"customer_id": c.customer_id, "region": c.region, "language": c.language}
 
     @app.get("/health")
     async def health():

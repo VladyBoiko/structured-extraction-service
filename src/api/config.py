@@ -9,6 +9,7 @@ from src.agent import config as AC
 load_dotenv(AC.ROOT / ".env")          # before the settings below are read; real environment variables win
 
 DATA_DIR = AC.ROOT / "data" / "api"
+ROOT_API = AC.ROOT / "src" / "api"
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
@@ -21,8 +22,8 @@ MAX_MESSAGE_CHARS = 2000              # one customer message
 
 # Limits per API key. A cached answer counts against the rate, not against the budget (it costs nothing).
 RATE_LIMIT_PER_MIN = int(os.getenv("RATE_LIMIT_PER_MIN", "20"))      # /v1 requests per key per minute
-DAILY_BUDGET_USD = float(os.getenv("DAILY_BUDGET_USD", "0.50"))      # model spend per key per day (UTC)
-DAILY_TOKENS = int(os.getenv("DAILY_TOKENS", "500000"))              # input + output tokens per key per day
+DAILY_BUDGET_USD = float(os.getenv("DAILY_BUDGET_USD", "1.00"))      # model spend per key per day (UTC)
+DAILY_TOKENS = int(os.getenv("DAILY_TOKENS", "1000000"))             # input + output tokens per key per day
 
 # Answer cache (see src/api/cache.py for what is and is not cached)
 CACHE_TTL_S = int(os.getenv("CACHE_TTL_S", str(24 * 3600)))
