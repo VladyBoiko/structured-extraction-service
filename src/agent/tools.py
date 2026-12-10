@@ -121,6 +121,8 @@ class ToolResult:
             out["stages"] = self.stages
         if isinstance(self.data, dict) and isinstance(self.data.get("results"), list):   # which documents it saw
             out["sources"] = [p.get("source_id") for p in self.data["results"]]
+            scores = [p["score"] for p in self.data["results"] if isinstance(p.get("score"), (int, float))]
+            out["best_score"] = max(scores) if scores else None      # the reranker's: did the search find anything
         return out
 
 

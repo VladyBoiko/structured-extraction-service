@@ -65,6 +65,24 @@ PII_WARNING = {
 NOT_RUN = "Not run: the {why} limit of this request was reached. Answer with what you have."
 
 
+def model_error_kind(e: Exception) -> str:
+    """429, 5xx, timeout, connection, 4xx or other: what the provider did, for the metrics (after the SDK's retries)."""
+    import anthropic
+
+    from .faults import ServiceUnavailable
+    if isinstance(e, anthropic.RateLimitError):
+        return "429"
+    if isinstance(e, anthropic.APITimeoutError):          # a subclass of APIConnectionError
+        return "timeout"
+    if isinstance(e, anthropic.APIConnectionError):
+        return "connection"
+    if isinstance(e, anthropic.APIStatusError):
+        return "5xx" if e.status_code >= 500 else "4xx"
+    if isinstance(e, ServiceUnavailable):                 # FAULTS=model=503 / model=429
+        return "429" if e.status == 429 else "5xx"
+    return "other"
+
+
 def make_client():
     import anthropic
     from dotenv import load_dotenv
@@ -267,7 +285,8 @@ class Agent:
                 break
             except Exception as e:     # noqa: BLE001 - API errors end the request with a message, not a crash
                 stop = "model_error"
-                events.append({"type": "model_call", "step": steps, "error": f"{type(e).__name__}: {e}"[:500]})
+                events.append({"type": "model_call", "step": steps, "error": f"{type(e).__name__}: {e}"[:500],
+                               "kind": model_error_kind(e)})
                 break
             c = cost(self.model, resp.usage)
             model_cost += c

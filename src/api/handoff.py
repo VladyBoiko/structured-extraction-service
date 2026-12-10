@@ -22,7 +22,7 @@ from src.agent import config as AC
 from src.agent.memory import History
 from src.schema import TicketExtraction, json_schema
 
-PROMPT_VERSION = "v2"                 # block 1: prompts/v2.md (cloud 0.97 mean field accuracy, REPORT.md)
+PROMPT_VERSION = "v2"                 # block 1: prompts/v2.md (cloud 0.97 mean field accuracy, REPORT_EXTRACTION.md)
 MODEL = AC.MODEL                      # claude-haiku-5-5, as in block 1
 EFFORT = "medium"
 MAX_TOKENS = 2048

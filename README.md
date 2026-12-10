@@ -10,6 +10,9 @@ compared on field accuracy, share of valid answers, latency and cost.
 > **Block 3**, a support agent with tools, its own MCP server, memory and feedback, is described in
 > [Support agent](#support-agent-block-3) and reported in [REPORT_AGENT.md](REPORT_AGENT.md); how the project was
 > built with a coding agent is in [REFLECTION.md](REFLECTION.md), its instructions in [CLAUDE.md](CLAUDE.md).
+> **Block 4**, the agent as a hardened HTTP service (one command: `docker compose up --build`), is in
+> [The support service over HTTP](#the-support-service-over-http-block-4) and the sections after it; its report
+> (benchmark, cost, the optimisation, guardrail checks) is [REPORT.md](REPORT.md).
 
 ## Input
 
@@ -122,7 +125,7 @@ Each run creates `results/<YYYY-MM-DD_HH-MM-SS>__<prompt>/` and never overwrites
   on the golden set and per-field accuracy.
 
 Metric definitions: [docs/METRICS.md](docs/METRICS.md).
-Comparison of the models and prompts, error analysis and the production choice: [REPORT.md](REPORT.md).
+Comparison of the models and prompts, error analysis and the production choice: [REPORT_EXTRACTION.md](REPORT_EXTRACTION.md).
 
 ## Configuration
 
@@ -148,7 +151,8 @@ of configurations. Each configuration sets `provider`, `model`, `temperature`, `
 | `prompts/` | versioned system prompts and [CHANGELOG.md](prompts/CHANGELOG.md) |
 | `data/texts/`, `data/golden/` | input tickets and reference labels |
 | `docs/METRICS.md` | metric definitions |
-| `REPORT.md` | results, error analysis, production choice |
+| `REPORT_EXTRACTION.md` | block 1: results, error analysis, production choice |
+| `REPORT.md` | block 4: benchmark, cost, the optimisation, guardrail checks, failures |
 | `results/` | model outputs and metrics per run |
 | `tests/` | pytest suite |
 
@@ -994,6 +998,101 @@ Every intervention is a `guardrail` event in the request's trace (`input_injecti
 - **Tool results are not masked before the model**: the customer's own order data has to reach the model to answer.
   They are masked in traces and logs.
 
+## The support service over HTTP (block 4)
+
+The block 3 agent behind FastAPI, with Redis and a background worker ([src/api/](src/api/)).
+
+### Run
+
+```bash
+cp .env.example .env          # set ANTHROPIC_API_KEY and API_KEYS ("<long random key>:<customer id>,...")
+docker compose up --build     # or: make up. Redis, the API on http://127.0.0.1:8000 (/docs), the worker
+```
+
+The first start downloads the search models (~5 GB) into `./.models` and builds the index in `./data/rag/.index`;
+`GET /ready` answers 200 when the API takes requests. Without Docker: `make api` (needs a Redis at `REDIS_URL`) and
+`arq src.api.worker.WorkerSettings` for the worker.
+
+| endpoint | what it does |
+|---|---|
+| `POST /v1/chat` | one message, the whole answer as JSON (`session_id` to go on with a conversation) |
+| `POST /v1/chat/stream` | the same as Server-Sent Events: `start`, `step`, `text` (pieces of the answer), `tool_call`, `tool_result`, `pending_action`, `replace`, `done` |
+| `POST /v1/actions/{id}/confirm`, `/decline` | the customer's yes or no to an action the agent prepared (a return request) |
+| `POST /v1/sessions/{id}/handoff` | hand the conversation to a person: 202 with a job id |
+| `GET /v1/jobs/{id}` | the job's status and its ticket |
+| `GET /health`, `/ready`, `/metrics`, `/alerts` | for the operator, no API key |
+
+### Example requests
+
+```bash
+KEY=<a key from API_KEYS>
+curl -s -X POST http://127.0.0.1:8000/v1/chat -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+     -d '{"message": "Скільки днів у мене є на повернення навушників?"}'
+# {"session_id": "...", "trace_id": "...", "answer": "...", "stop": "final", "tool_calls": [...],
+#  "pending_actions": [], "cost_usd": 0.0014, "seconds": 11.3, "cached": false, ...}   (a run of 2026-12-10)
+
+curl -N -X POST http://127.0.0.1:8000/v1/chat/stream -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+     -d '{"message": "Хочу повернути навушники з замовлення ES-61001, передумав"}'
+# ... event: pending_action  data: {"action_id": "act_...", "tool": "create_return_request", "question": "..."}
+curl -s -X POST http://127.0.0.1:8000/v1/actions/act_.../confirm -H "X-API-Key: $KEY"
+
+curl -s -X POST http://127.0.0.1:8000/v1/sessions/<session_id>/handoff -H "X-API-Key: $KEY" \
+     -H "Content-Type: application/json" -d '{"reason": "хочу поговорити з людиною"}'
+curl -s http://127.0.0.1:8000/v1/jobs/<job_id> -H "X-API-Key: $KEY"
+```
+
+Wrong input (an empty or too long message, a malformed id, an unknown field) is 422 with the reason, never 500.
+
+### Keys, limits and budget
+
+- An API key is bound to one customer (`API_KEYS`): the key decides whose orders the agent sees; the model cannot
+  choose another customer. Keys are compared in constant time and kept in Redis only as hashes.
+- Per key, in Redis: a rate limit (`INCR` and `EXPIRE` in one `MULTI`; past it 429 with `Retry-After`) and a daily
+  budget in dollars and tokens (past it 429 until UTC midnight). Per request, the block 3 limits still hold: steps,
+  tool calls, money and time.
+- An action with a side effect is never done inside a chat request: the answer lists it in `pending_actions`, and it
+  runs only on `/confirm` with the same customer's key, once, within 15 minutes.
+
+### What is cached, and what must not be
+
+[src/api/cache.py](src/api/cache.py). Cached, for 24 hours: the answer to the first message of a conversation that
+was answered from the store's documents only (every tool call was a successful `search_docs`, the turn ended
+normally), with nothing personal in the message (no order ids, long numbers, e-mails or phones) and no long-term
+memory facts for the customer. Such an answer is the same for every customer of a region and language.
+
+Never cached, and why:
+
+| not cached | why |
+|---|---|
+| anything that read orders or tracking | personal data of one customer; another customer must never get it |
+| an action or a pending confirmation | a cached "your return is created" would skip the person's yes |
+| a message inside a conversation | the history changes the answer |
+| a customer with memory facts | the facts are in the prompt and change the answer |
+| errors, limits, a model or tool failure | an outage must not be served as the answer for a day |
+
+The key is a hash of the normalised message, the model and effort, the prompt and tool versions, the corpus version,
+the search settings, the region and the language: a new prompt, model or corpus never serves an old answer.
+
+### The background job: a queue, not BackgroundTasks
+
+`POST /v1/sessions/{id}/handoff` answers 202 at once; an arq worker ([src/api/worker.py](src/api/worker.py)), its own
+container, turns the conversation into a ticket with block 1's extraction and puts it on the operators' queue.
+
+- **A restart of the API** loses nothing: the job is in Redis (with append-only persistence), not in the API process.
+- **A worker that dies in the middle**: the job is run again by the next worker, up to 3 tries; the ticket is queued
+  only once. Provider errors (429, 5xx, connection) are retried later; other errors fail the job, and
+  `GET /v1/jobs/{id}` says `failed`.
+- **The same handoff twice** (the same conversation in the same state) is the same job: no duplicate tickets.
+- FastAPI's `BackgroundTasks` would run the job inside the API process after the response: a restart or a crash
+  loses it, and there is no status to ask for. That is why a queue with a worker was chosen.
+
+### Tests and CI
+
+`python -m pytest -q` runs every test offline: no API key, no network, no models. The model client is a scripted fake
+given to the app through `dependency_overrides`; Redis is `fakeredis`. CI
+([.github/workflows/rag-evals.yml](.github/workflows/rag-evals.yml)) on every push: the tests on a clean checkout,
+the same tests inside the service image with `--network none`, `docker compose config`, and block 2's quality gates.
+
 ## Architecture
 
 One request, from the customer to the answer, by layer. Solid arrows: the request; dotted: what is written on the
@@ -1104,10 +1203,11 @@ Log lines go through the same masking as traces: no phone, card, e-mail or other
 | signal | metrics |
 |---|---|
 | latency | `support_http_request_seconds{method,route}`, `support_turn_seconds{cached}`, `support_stream_first_text_seconds`, `support_model_call_seconds`, `support_tool_call_seconds{tool}` |
-| traffic, errors | `support_http_requests_total{method,route,status}`, `support_api_errors_total{error}`, `support_turns_total{stop,cached}`, `support_tool_calls_total{tool,outcome}`, `support_model_errors_total` |
-| cost | `support_model_cost_usd_total`, `support_model_tokens_total{direction}`, `support_cache_lookups_total{result}`, `support_budget_used_max_ratio` |
+| traffic, errors | `support_http_requests_total{method,route,status}`, `support_api_errors_total{error}` (our 429s: `rate_limited`, `budget_exceeded`), `support_turns_total{stop,cached}` (`blocked` = refused by the guardrail), `support_tool_calls_total{tool,outcome}`, `support_model_errors_total{kind}` (the provider's `429`, `5xx`, `timeout`, `connection`, `4xx`, `other`) |
+| "don't know" | `support_doc_turns_total{found}`: turns that searched the documents; `found="no"` when no search scored above block 2's "I don't know" threshold of the reranker (`MIN_RERANK_SCORE`, -6.0). The share of `no` is the share of questions the documents did not answer: measured from the search scores in code, not from the answer's wording |
+| cost | `support_model_cost_usd_total`, `support_model_tokens_total{direction}`, `support_cache_lookups_total{result}` |
 | quality, safety | `support_guardrail_events_total{check,action}`, `support_actions_total{tool,decision}` |
-| the worker | `support_jobs_total{job,status}`, `support_job_queue_length`, `support_operator_queue_length` |
+| saturation, the worker | `support_budget_used_max_ratio`, `support_jobs_total{job,status}`, `support_job_queue_length`, `support_operator_queue_length` |
 | alerts | `support_alert_firing{alert}` |
 
 - Labels are routes as templates (`/v1/actions/{action_id}/confirm`), stop reasons, tool names and error codes: never
@@ -1135,6 +1235,17 @@ every rule with its value now.
 | `slow_answers` | the 95th percentile of a turn is over 30 s (cached answers left out) | 15 min | 20 |
 | `budget_nearly_spent` | an API key has used more than 80% of its daily budget | now | |
 | `many_blocked_messages` | more than 20% of messages were refused by the input guardrail | 15 min | 20 |
+
+Who gets each alert and what they do first (`notify` and `action` in the rules file, also in the log line and in
+`GET /alerts`). The notification is the WARNING log line; in this setup nobody is paged: a log shipper with a rule on
+`"event": "alert"` would forward it to the team's chat.
+
+| alert | who | what to do first |
+|---|---|---|
+| `high_error_rate` | the engineer on duty | `support_model_errors_total{kind}`: `429`, the provider limits us (lower `RATE_LIMIT_PER_MIN` or ask for a higher limit); `5xx`, `connection`, `timeout`, check status.anthropic.com, customers already get "try again in a few minutes", tell support; `other`, read the error in the trace of a failed turn. Check that `FAULTS` is empty |
+| `slow_answers` | the engineer on duty | compare `support_tool_call_seconds{tool="search_docs"}` with `support_model_call_seconds`: a slow search is the reranker short of CPU (concurrent requests, the job queue); a slow model, the provider's status; the stage timings are in the trace of a slow turn |
+| `budget_nearly_spent` | the owner of the service | find the key (`es:spend:<key hash>:<date>` in Redis); many identical requests: a loop or abuse, remove the key from `API_KEYS`; real traffic: raise `DAILY_BUDGET_USD` on purpose, or let the key stop at its limit |
+| `many_blocked_messages` | the engineer on duty and the guardrails owner | read the `blocked` turns in the traces: one key sending them is an attack, remove the key; normal customers blocked is a false positive, fix the rule in [src/guardrails/injection.py](src/guardrails/injection.py) and add the message to its tests |
 
 - 401 and 429 are refusals of a key, not failures of the service: not counted as errors.
 - With fewer turns in the window than the minimum, a rule does not fire: with little traffic one failure would be

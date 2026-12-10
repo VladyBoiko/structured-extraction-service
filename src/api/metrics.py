@@ -4,7 +4,9 @@
                       support_stream_first_text_seconds, support_model_call_seconds, support_tool_call_seconds{tool}
     traffic, errors   support_http_requests_total{method,route,status}, support_api_errors_total{error},
                       support_turns_total{stop,cached}, support_tool_calls_total{tool,outcome},
-                      support_model_errors_total
+                      support_model_errors_total{kind} (429, 5xx, timeout, connection, 4xx, other),
+                      support_doc_turns_total{found}: turns that searched the documents, found=no when no search
+                      scored above block 2's "I don't know" threshold (the share of "don't know" answers)
     cost              support_model_cost_usd_total, support_model_tokens_total{direction},
                       support_cache_lookups_total{result}, support_budget_used_max_ratio (read from Redis)
     quality, safety   support_guardrail_events_total{check,action}, support_actions_total{tool,decision}
@@ -54,8 +56,11 @@ class Metrics:
                              registry=r)
         self.tool_calls = Counter("support_tool_calls_total", "tool calls: ok or the error code", ["tool", "outcome"],
                                   registry=r)
-        self.model_errors = Counter("support_model_errors_total", "model calls that failed (an error or a timeout)",
-                                    registry=r)
+        self.model_errors = Counter("support_model_errors_total", "model calls that failed, after the SDK's retries: "
+                                    "429, 5xx, timeout, connection, 4xx, other", ["kind"], registry=r)
+        self.doc_turns = Counter("support_doc_turns_total", "turns that searched the documents; found=no: no search "
+                                 "scored above the I-don't-know threshold of block 2 (MIN_RERANK_SCORE)", ["found"],
+                                 registry=r)
         # ---- cost
         self.cost = Counter("support_model_cost_usd_total", "model spend of chat turns, USD", registry=r)
         self.tokens = Counter("support_model_tokens_total", "model tokens of chat turns", ["direction"], registry=r)
@@ -86,11 +91,12 @@ class Metrics:
         self.cost.inc(max(0.0, float(trace.get("cost_usd") or 0.0)))
         self.tokens.labels("input").inc(int(trace.get("input_tokens") or 0))
         self.tokens.labels("output").inc(int(trace.get("output_tokens") or 0))
+        best: list[float | None] = []         # the best reranker score of each document search of the turn
         for e in trace.get("events", []):
             kind = e.get("type")
             if kind == "model_call":
                 if e.get("error"):
-                    self.model_errors.inc()
+                    self.model_errors.labels(e.get("kind") or ("timeout" if e["error"] == "timeout" else "other")).inc()
                 elif "ms" in e:
                     self.model_seconds.observe(e["ms"] / 1000)
             elif kind == "tool":
@@ -98,9 +104,15 @@ class Metrics:
                 self.tool_calls.labels(tool, "ok" if e.get("ok") else (e.get("error") or "error")).inc()
                 if "ms" in e:
                     self.tool_seconds.labels(tool).observe(e["ms"] / 1000)
+                if tool == "search_docs" and e.get("ok"):
+                    best.append(e.get("best_score"))
             elif kind == "guardrail":
                 check = e.get("check") or "unknown"
                 self.guardrails.labels(check, e.get("action") or "unknown").inc()
+        if best:
+            from src.rag.config import MIN_RERANK_SCORE
+            found = any(b is not None and b >= MIN_RERANK_SCORE for b in best)
+            self.doc_turns.labels("yes" if found else "no").inc()
 
     # ---------------------------------------------------------------- the page
     async def render(self, store=None, jobs=None, limits=None) -> bytes:

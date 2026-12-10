@@ -841,7 +841,7 @@ def test_a_turn_is_counted_with_its_cost_tools_and_times(env):
 def test_errors_are_counted_by_code_and_model_errors_by_stop(env):
     m = Delta().mark(("support_api_errors_total", {"error": "unauthorized"}),
                      ("support_api_errors_total", {"error": "session_not_found"}),
-                     ("support_model_errors_total", {}),
+                     ("support_model_errors_total", {"kind": "other"}),
                      ("support_turns_total", {"stop": "model_error", "cached": "false"}),
                      ("support_http_requests_total", {"method": "POST", "route": "/v1/chat", "status": "401"}))
     env.client.post("/v1/chat", json={"message": "Привіт"})
@@ -851,7 +851,7 @@ def test_errors_are_counted_by_code_and_model_errors_by_stop(env):
     assert m("support_api_errors_total", error="unauthorized") == 1
     assert m("support_api_errors_total", error="session_not_found") == 1
     assert m("support_http_requests_total", method="POST", route="/v1/chat", status="401") == 1
-    assert m("support_model_errors_total") == 1
+    assert m("support_model_errors_total", kind="other") == 1          # a RuntimeError: not an API error
     assert m("support_turns_total", stop="model_error", cached="false") == 1
 
 
@@ -1012,6 +1012,8 @@ def test_model_errors_fire_the_error_alert_then_it_clears(alerting, json_log):
     lines = [x for x in json_log() if x["logger"] == "support_api.alerts"]
     assert [(x["level"], x["state"], x["alert"]) for x in lines] == [("WARNING", "firing", "high_error_rate")]
     assert lines[0]["value"] == pytest.approx(2 / 22, abs=1e-4) and lines[0]["threshold"] == 0.05
+    assert lines[0]["notify"] and "support_model_errors_total" in lines[0]["action"]   # who acts, and how
+    assert "FAULTS" in rules["high_error_rate"]["action"]
 
     env.rt.faults = Faults()                          # the model is back; 5 minutes later the failures are out
     env.clock.t += 301
@@ -1083,11 +1085,15 @@ def test_the_budget_alert_reads_the_spend_from_redis(alerting):
 def test_the_rules_file_is_checked(tmp_path):
     from src.api.alerts import load_rules
     bad = tmp_path / "alerts.yaml"
-    bad.write_text("alerts:\n  - {name: x, signal: cpu, above: 1}\n", encoding="utf-8")
+    bad.write_text("alerts:\n  - {name: x, signal: cpu, above: 1, notify: a, action: b}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="unknown signal"):
         load_rules(bad)
-    bad.write_text("alerts:\n  - {name: x, signal: blocked_share, above: 0.2}\n", encoding="utf-8")
+    bad.write_text("alerts:\n  - {name: x, signal: blocked_share, above: 0.2, notify: a, action: b}\n",
+                   encoding="utf-8")
     with pytest.raises(ValueError, match="window_s"):
+        load_rules(bad)
+    bad.write_text("alerts:\n  - {name: x, signal: blocked_share, above: 0.2, window_s: 60}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="notify and action"):
         load_rules(bad)
 
 
@@ -1210,3 +1216,59 @@ def test_the_model_fault_flag_gives_the_same_fallback(env, spec):
     env.rt.faults = Faults.parse(spec)
     r = env.client.post("/v1/chat", json={"message": "Привіт"}, headers=H1)
     assert r.status_code == 200 and r.json()["stop"] == "model_error" and env.model.sent == []
+
+
+# ---------------------------------------------------------------- metrics of HW4 step 4: provider errors, "don't know"
+@pytest.mark.parametrize("status,kind", [(429, "429"), (500, "5xx"), (503, "5xx"), (529, "5xx"),
+                                         ("connection", "connection"), ("timeout", "timeout")])
+def test_model_errors_are_counted_by_what_the_provider_did(env, status, kind):
+    m = Delta().mark(("support_model_errors_total", {"kind": kind}))
+    env.model.fail = provider_error(status)
+    env.client.post("/v1/chat", json={"message": "Привіт"}, headers=H1)
+    assert m("support_model_errors_total", kind=kind) == 1
+
+
+@pytest.mark.parametrize("spec,kind", [("model=503", "5xx"), ("model=429", "429"), ("model=error", "other")])
+def test_the_model_fault_is_counted_like_the_provider_error(env, spec, kind):
+    from src.agent.faults import Faults
+    m = Delta().mark(("support_model_errors_total", {"kind": kind}))
+    env.rt.faults = Faults.parse(spec)
+    env.client.post("/v1/chat", json={"message": "Привіт"}, headers=H1)
+    assert m("support_model_errors_total", kind=kind) == 1
+
+
+def test_a_model_that_hangs_counts_as_a_timeout(env, monkeypatch):
+    import asyncio
+    monkeypatch.setattr(AC, "REQUEST_TIMEOUT", 2.0)
+    m = Delta().mark(("support_model_errors_total", {"kind": "timeout"}))
+
+    async def hang(**kw):
+        await asyncio.sleep(30)
+    env.model.create = hang
+    env.client.post("/v1/chat", json={"message": "Привіт"}, headers=H1)
+    assert m("support_model_errors_total", kind="timeout") == 1
+
+
+class LowScoreRetriever(FakeRetriever):
+    def search(self, *a, **k):
+        return [dict(h, score=-9.5) for h in super().search(*a, **k)]
+
+
+def test_dont_know_turns_are_counted_from_the_search_scores(env):
+    from src.rag.config import MIN_RERANK_SCORE
+    env.rt.limits.cache_ttl_s = 0
+    m = Delta().mark(("support_doc_turns_total", {"found": "yes"}), ("support_doc_turns_total", {"found": "no"}))
+    script(env, tool("search_docs", SEARCH_UA), text(DOC_ANSWER))          # score 7.1: found
+    env.client.post("/v1/chat", json={"message": "Скільки днів на повернення?"}, headers=H1)
+    assert m("support_doc_turns_total", found="yes") == 1 and m("support_doc_turns_total", found="no") == 0
+
+    env.rt.search._retriever = LowScoreRetriever()                          # below the threshold of block 2
+    script(env, tool("search_docs", {"query": "доставка на Марс", "region": "UA"}), text("Не знаю."))
+    env.client.post("/v1/chat", json={"message": "Чи доставляєте на Марс?"}, headers=H1)
+    assert -9.5 < MIN_RERANK_SCORE and m("support_doc_turns_total", found="no") == 1
+
+    script(env, text("Привіт!"))                                            # no search: not counted
+    env.client.post("/v1/chat", json={"message": "Привіт"}, headers=H1)
+    assert m("support_doc_turns_total", found="yes") + m("support_doc_turns_total", found="no") == 2
+    events = [t for t in trace_lines(env) if t.get("question") == "Чи доставляєте на Марс?"][0]["events"]
+    assert [e["best_score"] for e in events if e.get("tool") == "search_docs"] == [-9.5]

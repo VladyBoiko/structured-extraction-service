@@ -37,6 +37,8 @@ class Rule:
     window_s: float | None = None
     min_count: int = 0
     summary: str = ""
+    notify: str = ""                    # who gets it
+    action: str = ""                    # what they do first
 
 
 @dataclass
@@ -62,6 +64,8 @@ def load_rules(path: Path = RULES) -> list[Rule]:
             raise ValueError(f"{path.name}: unknown signal {r.signal!r} in {r.name}; known: {sorted(SIGNALS)}")
         if r.signal != "budget_used_max_ratio" and not r.window_s:
             raise ValueError(f"{path.name}: {r.name} needs window_s")
+        if not r.notify or not r.action:     # an alert nobody acts on does not count
+            raise ValueError(f"{path.name}: {r.name} needs notify and action")
     return rules
 
 
@@ -133,7 +137,8 @@ class Alerts:
         st.since = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds") if firing else None
         METRICS.alert_firing.labels(rule.name).set(1 if firing else 0)
         fields = {"event": "alert", "alert": rule.name, "state": "firing" if firing else "resolved",
-                  "value": st.value, "threshold": rule.above, "window_s": rule.window_s, "count": count}
+                  "value": st.value, "threshold": rule.above, "window_s": rule.window_s, "count": count,
+                  **({"notify": rule.notify, "action": rule.action} if firing else {})}
         if firing:
             log.warning("alert firing: %s: %s", rule.name, rule.summary, extra={"fields": fields})
         else:
@@ -143,4 +148,5 @@ class Alerts:
         return [{"alert": r.name, "state": "firing" if self.states[r.name].firing else "ok",
                  "value": self.states[r.name].value, "threshold": r.above, "window_s": r.window_s,
                  "count": self.states[r.name].count, "min_count": r.min_count or None,
-                 "since": self.states[r.name].since, "summary": r.summary} for r in self.rules]
+                 "since": self.states[r.name].since, "summary": r.summary, "notify": r.notify,
+                 "action": r.action} for r in self.rules]

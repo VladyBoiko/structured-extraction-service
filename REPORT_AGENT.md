@@ -1,6 +1,6 @@
 # Report: the support agent (block 3)
 
-Blocks 1 and 2 are reported in [REPORT.md](REPORT.md) and [REPORT_RAG.md](REPORT_RAG.md). How to run the agent and how
+Blocks 1 and 2 are reported in [REPORT_EXTRACTION.md](REPORT_EXTRACTION.md) and [REPORT_RAG.md](REPORT_RAG.md). How to run the agent and how
 each part works is in the README section [Support agent](README.md#support-agent-block-3).
 
 ## Summary
