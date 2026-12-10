@@ -1,0 +1,42 @@
+# Alert rules of the service, checked in its own code (src/api/alerts.py): every 30 s, after every chat turn, and on
+# GET /metrics and GET /alerts. A rule fires while its value is above `above`; it clears when the value is at or below
+# it, or when its window holds fewer than `min_count` turns (too little traffic to judge).
+#
+# Signals
+#   turn_failed_share      share of chat turns (/v1/chat, /v1/chat/stream) that failed: the model did not answer
+#                          (stop model_error or timeout) or the request ended in an error (5xx, a broken stream).
+#                          Refusals by the key checks (401, 429) are not failures of the service and are not counted.
+#   turn_seconds_p95       95th percentile of the server time of a turn, answers from the cache left out
+#   blocked_share          share of chat turns refused by the input guardrail (stop blocked)
+#   budget_used_max_ratio  today's spend of the API key closest to its daily budget, as a share of it (from Redis)
+#
+# Thresholds: the latency benchmark of step 2 (evals/results/bench/comparison.md) measured a turn p95 of 18.8 s
+# (23.4 s before the optimisation), so 30 s does not fire on normal traffic.
+
+alerts:
+  - name: high_error_rate
+    signal: turn_failed_share
+    above: 0.05
+    window_s: 300
+    min_count: 20
+    summary: more than 5% of chat turns failed in the last 5 minutes
+
+  - name: slow_answers
+    signal: turn_seconds_p95
+    above: 30
+    window_s: 900
+    min_count: 20
+    summary: the 95th percentile of a turn is over 30 s in the last 15 minutes
+
+  - name: budget_nearly_spent
+    signal: budget_used_max_ratio
+    above: 0.8
+    summary: an API key has used more than 80% of its daily budget
+
+  - name: many_blocked_messages
+    signal: blocked_share
+    above: 0.2
+    window_s: 900
+    min_count: 20
+    summary: more than 20% of messages were refused by the guardrail in the last 15 minutes (an attack, or the rules
+      block normal customers)

@@ -5,9 +5,11 @@
     FAULTS=timeout,schema         every call times out; ... (several faults, comma-separated)
     FAULTS=get_order=schema       get_order's response comes back in a changed format (a field renamed)
     FAULTS=list_orders=schema_drop   a required field is missing from the response
+    FAULTS=model=error            every call of the language model fails at once (nothing is sent, nothing is paid)
 
 Kinds: timeout, 429, 503, error (an unexpected exception), schema (a field renamed), schema_drop (a field removed).
-`xN` limits a fault to the first N calls of that tool; without it the fault is permanent.
+`xN` limits a fault to the first N calls of that tool; without it the fault is permanent. The model is hit only by a
+fault named for it (`model=error`, `model=503x2`; kinds error, 429, 503): a fault without a name is for the tools.
 """
 
 import asyncio
@@ -17,6 +19,8 @@ from dataclasses import dataclass, field
 KINDS = {"timeout", "429", "503", "error", "schema", "schema_drop"}
 BEFORE = {"timeout", "429", "503", "error"}     # replace the call
 AFTER = {"schema", "schema_drop"}               # damage the response of a call that worked
+MODEL = "model"                                 # the name of the language model in FAULTS
+MODEL_KINDS = {"429", "503", "error"}
 RENAMES = {"delivered_at": "delivery_date", "status": "state", "orders": "order_list", "results": "hits"}
 
 
@@ -52,6 +56,8 @@ class Faults:
             kind, _, times = kind.partition("x")
             if kind not in KINDS:
                 raise ValueError(f"unknown fault {kind!r} in FAULTS={spec!r}; known: {sorted(KINDS)}")
+            if tool == MODEL and kind not in MODEL_KINDS:
+                raise ValueError(f"fault {kind!r} cannot hit the model in FAULTS={spec!r}; known: {sorted(MODEL_KINDS)}")
             out.append(Fault(kind, tool or None, int(times) if times else None))
         return cls(out)
 
@@ -64,7 +70,7 @@ class Faults:
 
     def _active(self, tool: str, kinds: set[str]) -> list[Fault]:
         n = self.calls.get(tool, 0)     # 1-based number of the current call of this tool
-        return [f for f in self.faults if f.kind in kinds and f.tool in (None, tool)
+        return [f for f in self.faults if f.kind in kinds and (f.tool == tool or (f.tool is None and tool != MODEL))
                 and (f.times is None or n <= f.times)]
 
     async def before(self, tool: str, timeout: float, delay: float | None = None) -> str | None:
@@ -76,7 +82,8 @@ class Faults:
             if f.kind in ("429", "503"):
                 raise ServiceUnavailable(int(f.kind), retry_after=1.0 if f.kind == "429" else None)
             if f.kind == "error":
-                raise InjectedError("injected fault: unexpected exception in the tool")
+                raise InjectedError("injected fault: unexpected exception in "
+                                    + ("the model call" if tool == MODEL else "the tool"))
             return f.kind
         return None
 

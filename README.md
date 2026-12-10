@@ -717,7 +717,8 @@ Every tool call goes through one registry ([src/agent/tools.py](src/agent/tools.
 
 Faults are injected with a flag ([src/agent/faults.py](src/agent/faults.py)): `FAULTS=503`, `get_order=503x2` (twice,
 then it works), `search_docs=timeout`, `429`, `error`, `get_order=schema` (a field renamed), `list_orders=schema_drop`
-(a field removed); also `--faults` on the command line.
+(a field removed); also `--faults` on the command line. `model=error` (or `model=503`, `model=503x2`) makes the
+language model's call fail before it is sent, at no cost; a fault without a name is for the tools only.
 
 ### The action with a side effect
 
@@ -992,3 +993,95 @@ Every intervention is a `guardrail` event in the request's trace (`input_injecti
   the window; a defective return still goes through the warranty check of the store.
 - **Tool results are not masked before the model**: the customer's own order data has to reach the model to answer.
   They are masked in traces and logs.
+
+## Observability
+
+The HTTP service ([src/api/](src/api/)) has three tools for seeing what it does: one id per request through every
+log line and trace, metrics in the Prometheus format, and alert rules checked by the service itself.
+
+### One trace_id per request
+
+Every HTTP request gets a new id ([src/api/tracing.py](src/api/tracing.py)); an id sent by the client is ignored. It is
+returned in the `X-Trace-Id` header and in every JSON body (answers, errors, the stream's `start` event), and it is
+written to:
+
+- every log line of the request: the API logs one JSON object per line on stdout (`docker compose logs api`), with
+  `trace_id`, the turn's stop reason, steps, tools, cost and time, and an access line with the route, status and ms;
+- the agent's trace of the turn (`data/agent/traces/<date>.jsonl`, `trace_id`);
+- a confirmed or declined action (`trace_id` of the confirm request, `proposed_in` = the request that prepared it);
+- a handoff: the job carries the id to the worker, whose log lines (job started, done, retry, failed) and the ticket
+  carry it too.
+
+So a customer's complaint with the id from the response leads to the request's log lines, its trace and its ticket.
+Log lines go through the same masking as traces: no phone, card, e-mail or other personal data.
+
+### Metrics: GET /metrics
+
+[src/api/metrics.py](src/api/metrics.py), Prometheus text format, four signals:
+
+| signal | metrics |
+|---|---|
+| latency | `support_http_request_seconds{method,route}`, `support_turn_seconds{cached}`, `support_stream_first_text_seconds`, `support_model_call_seconds`, `support_tool_call_seconds{tool}` |
+| traffic, errors | `support_http_requests_total{method,route,status}`, `support_api_errors_total{error}`, `support_turns_total{stop,cached}`, `support_tool_calls_total{tool,outcome}`, `support_model_errors_total` |
+| cost | `support_model_cost_usd_total`, `support_model_tokens_total{direction}`, `support_cache_lookups_total{result}`, `support_budget_used_max_ratio` |
+| quality, safety | `support_guardrail_events_total{check,action}`, `support_actions_total{tool,decision}` |
+| the worker | `support_jobs_total{job,status}`, `support_job_queue_length`, `support_operator_queue_length` |
+| alerts | `support_alert_firing{alert}` |
+
+- Labels are routes as templates (`/v1/actions/{action_id}/confirm`), stop reasons, tool names and error codes: never
+  a customer, a session, an id or any text (a test checks the page for them).
+- The worker is another process: it counts its jobs in Redis, and the API reads them, the queue lengths and the
+  budgets from Redis at each scrape. Without Redis, `/metrics` still answers with the process's own metrics.
+- `/metrics` and `/alerts` need no API key: they are for the operator, and the port is bound to `127.0.0.1`
+  ([compose.yaml](compose.yaml)). Behind a public address they would need their own protection.
+- Not counted: the model cost of the handoff ticket is spent in the worker, so it is not in
+  `support_model_cost_usd_total` (it is in the key's budget and in `support_budget_used_max_ratio`); the customer's
+  "bad answer" feedback exists in the agent's console only, the API has no endpoint for it.
+- The counters live in the one API process; a restart starts them from zero.
+
+### Alerts
+
+Rules: [src/api/alerts.yaml](src/api/alerts.yaml), checked in the service ([src/api/alerts.py](src/api/alerts.py))
+after every chat turn, every 30 s, and on `GET /metrics` and `GET /alerts`. There is no Prometheus or Alertmanager in
+the compose file: a firing alert is a `WARNING` log line (`"event": "alert", "state": "firing"`) and
+`support_alert_firing{alert} 1`; when it clears, an `INFO` line with `"state": "resolved"` and 0. `GET /alerts` lists
+every rule with its value now.
+
+| alert | fires when | window | minimum turns |
+|---|---|---|---|
+| `high_error_rate` | more than 5% of chat turns failed (the model did not answer, timeout, 5xx, a broken stream) | 5 min | 20 |
+| `slow_answers` | the 95th percentile of a turn is over 30 s (cached answers left out) | 15 min | 20 |
+| `budget_nearly_spent` | an API key has used more than 80% of its daily budget | now | |
+| `many_blocked_messages` | more than 20% of messages were refused by the input guardrail | 15 min | 20 |
+
+- 401 and 429 are refusals of a key, not failures of the service: not counted as errors.
+- With fewer turns in the window than the minimum, a rule does not fire: with little traffic one failure would be
+  20% or 100%. An alert also clears when traffic stops.
+- The 30 s threshold: the latency benchmark of step 2 measured a turn p95 of 18.8 s (23.4 s before the optimisation),
+  [evals/results/bench/comparison.md](evals/results/bench/comparison.md).
+- The windows are kept in the process: a restart empties them.
+
+To see an alert without paying for it:
+
+```bash
+FAULTS=model=error RATE_LIMIT_PER_MIN=100 CACHE_TTL_S=0 docker compose up -d   # every model call fails at once
+# 20+ requests to /v1/chat, then:
+curl -s http://127.0.0.1:8000/alerts
+docker compose logs api | grep '"event": "alert"'
+docker compose up -d                                                         # back to normal
+```
+
+Checked in Docker on 2026-12-10 with `FAULTS=model=error`: 22 requests, all `stop: model_error` at $0;
+`high_error_rate` fired at the 20th (the minimum), with the WARNING line in the API log and
+`support_alert_firing{alert="high_error_rate"} 1`; with no further traffic the 30 s check cleared it 16 s after the
+5-minute window ran out (the INFO `resolved` line). The trace_id of the last request was the same in the header, the
+body, the API's log lines and the agent's trace.
+
+The same day, with the model on ($0.0022 in all): two chat turns in one conversation (`search_docs` + `list_orders`,
+then `get_order`; $0.00172, 11.3 s and 2.2 s) and a handoff of that conversation ($0.000516 for the ticket).
+`/metrics` moved by exactly that: 2 turns `final`, 4 model calls, 3 tool calls `ok`, $0.00172 of chat spend,
+1 handoff job `done`. The handoff's trace_id was in the API's `handoff queued` and access lines, in the worker's
+`job started`, model request and `job done` lines, and in the job's ticket. That run also showed arq's own log line
+for each job, which printed the job's arguments: the session, the customer id, a hash of the key and the customer's
+reason in their own words. arq's per-job INFO lines are now off; the worker's own job lines carry the job id and the
+trace_id instead.

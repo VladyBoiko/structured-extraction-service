@@ -78,7 +78,7 @@ async def extract_ticket(client, text: str) -> tuple[dict, float, int]:
 
 
 async def run_handoff(store, client, job_id: str, session_id: str, customer_id: str, key_id: str,
-                      reason: str | None) -> dict:
+                      reason: str | None, trace_id: str | None = None) -> dict:
     """The job itself (called by the worker). Returns the ticket, which is also the job's result."""
     existing = await store.r.get(TICKET_KEY.format(job_id))
     if existing:                                        # a re-run after the ticket was queued: nothing more to do
@@ -88,7 +88,7 @@ async def run_handoff(store, client, job_id: str, session_id: str, customer_id: 
         raise LookupError("the conversation is gone or empty")
     fields, spent, tokens = await extract_ticket(client, ticket_text(history, reason))
     await store.add_spend(key_id, spent, tokens)
-    ticket = {"ticket_id": job_id, "session_id": session_id, "customer_id": customer_id,
+    ticket = {"ticket_id": job_id, "trace_id": trace_id, "session_id": session_id, "customer_id": customer_id,
               "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "reason": reason,
               "extraction": fields, "conversation": [{"customer": t.user, "agent": t.assistant}
                                                      for t in history.turns],

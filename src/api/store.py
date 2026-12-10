@@ -64,10 +64,13 @@ class Store:
         await self.r.delete(f"{P}lock:{session_id}")
 
     # ---------------------------------------------------------------- actions waiting for confirmation
-    async def add_action(self, customer_id: str, session_id: str, tool: str, args: dict, question: str) -> dict:
+    async def add_action(self, customer_id: str, session_id: str, tool: str, args: dict, question: str,
+                         trace_id: str | None = None) -> dict:
+        """trace_id: the request in which the agent proposed the action (the confirm request has its own)."""
         expires_at = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=C.PENDING_TTL_S))
         a = {"action_id": f"act_{uuid.uuid4().hex[:16]}", "customer_id": customer_id, "session_id": session_id,
-             "tool": tool, "args": args, "question": question, "expires_at": expires_at.isoformat(timespec="seconds")}
+             "tool": tool, "args": args, "question": question, "expires_at": expires_at.isoformat(timespec="seconds"),
+             "trace_id": trace_id}
         await self.r.set(f"{P}action:{a['action_id']}", json.dumps(a, ensure_ascii=False), ex=C.PENDING_TTL_S)
         return a
 

@@ -16,6 +16,7 @@ from src.agent.local_tools import Returns, Search, local_tools
 from src.agent.tools import Tool, ToolRegistry
 
 from . import config as C
+from .alerts import Alerts
 from .store import Store
 
 
@@ -41,6 +42,7 @@ class Runtime:
     corpus_version: str = "none"
     jobs: Any = None                   # arq.ArqRedis: the queue of background jobs (src/api/worker.py)
     tools: list[Tool] = field(default_factory=list)
+    alerts: Alerts = field(default_factory=Alerts)   # src/api/alerts.yaml, checked in this process
 
     def __post_init__(self):
         self.tools = self.tools or local_tools(search=self.search, returns=self.returns)

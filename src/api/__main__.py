@@ -8,14 +8,17 @@ import argparse
 
 import uvicorn
 
+from .tracing import setup_logging
+
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m src.api", description=__doc__)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
     args = ap.parse_args(argv)
+    setup_logging()        # JSON lines with the trace_id (src/api/tracing.py); uvicorn's own config is not used
     uvicorn.run("src.api.app:create_app", factory=True, host=args.host, port=args.port, workers=1,
-                log_level="info")
+                log_level="info", log_config=None, access_log=False)   # the middleware writes the access line
     return 0
 
 

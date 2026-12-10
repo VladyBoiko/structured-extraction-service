@@ -34,6 +34,9 @@ services:
       CACHE_TTL_S: ${CACHE_TTL_S:-86400}
       RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:-20}
       DAILY_BUDGET_USD: ${DAILY_BUDGET_USD:-0.50}
+      # fault injection (src/agent/faults.py), e.g. FAULTS=model=error docker compose up -d api: every model call
+      # fails at once, at no cost; empty in normal operation
+      FAULTS: ${FAULTS:-}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:

@@ -6,8 +6,13 @@
     POST /v1/actions/{action_id}/decline ... or declines it
     POST /v1/sessions/{id}/handoff       hand the conversation to a person: 202 + job id (a background job)
     GET  /v1/jobs/{job_id}               the state of a background job and its result
+    GET  /metrics                        the service's metrics, Prometheus text format (src/api/metrics.py)
+    GET  /alerts                         the alert rules and which of them fire now (src/api/alerts.py)
     GET  /health                         the process is up
     GET  /ready                          the models are loaded and Redis answers
+
+Every response carries an X-Trace-Id header: the id of the request in the log lines, in the agent's trace
+(data/agent/traces/) and, for a handoff, in the worker's log and the ticket (src/api/tracing.py).
 
 Every /v1 request needs the X-API-Key header. The key identifies the signed-in customer: the agent sees only that
 customer's orders, and the model cannot choose another one. Per key: a request rate per minute and a daily budget
@@ -22,12 +27,13 @@ import datetime as dt
 import hmac
 import json
 import logging
+import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from fastapi import Depends, FastAPI, Header, Path, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from redis.exceptions import RedisError
 
 from src.agent.agent import Agent, customer_profile, remember_return
@@ -39,11 +45,16 @@ from src.guardrails.pii import mask_obj, mask_text
 from src.mcp_server.server import build_server
 
 from . import config as C
+from .alerts import EVAL_EVERY_S
 from .cache import cache_key, cacheable_question, cacheable_result
+from .metrics import CONTENT_TYPE as METRICS_TYPE
+from .metrics import METRICS
 from .schemas import (ActionResult, ChatRequest, ChatResponse, ErrorOut, HandoffRequest, JobOut, PendingActionOut,
                       ToolCall)
 from .state import Runtime, build_runtime
 from .store import key_id, seconds_to_utc_midnight
+from .tracing import HEADER as TRACE_HEADER
+from .tracing import TraceMiddleware, current_trace_id, new_trace_id
 
 log = logging.getLogger("support_api")
 ACTION_ID = r"^act_[0-9a-f]{16}$"
@@ -138,9 +149,35 @@ def write_trace(rt: Runtime, record: dict) -> None:
 
 async def run_turn(rt: Runtime, caller: Caller, turn: TurnState, message: str, on_event=None) -> ChatResponse:
     try:
-        return await _run_turn(rt, caller, turn, message, on_event)
+        res = await _run_turn(rt, caller, turn, message, on_event)
+    except Exception:
+        rt.alerts.record_failure()
+        raise
     finally:
         await rt.store.unlock_session(turn.session_id)
+    rt.alerts.record_turn(res.stop, res.seconds, cached=res.cached)
+    await rt.alerts.evaluate()          # the windows only; the budget rule is checked by the loop and the scrape
+    return res
+
+
+async def check_alerts(rt: Runtime) -> None:
+    try:
+        await rt.alerts.evaluate(rt.store, rt.limits)
+    except RedisError as e:             # the windows are still checked
+        log.error("alerts: redis: %s", e)
+        await rt.alerts.evaluate()
+
+
+async def alert_loop(app: FastAPI) -> None:
+    """Checks the rules every EVAL_EVERY_S seconds, so an alert fires (and clears) with nobody looking."""
+    while True:
+        await asyncio.sleep(EVAL_EVERY_S)
+        rt = app.state.runtime
+        if rt is not None:
+            try:
+                await check_alerts(rt)
+            except Exception:     # noqa: BLE001 - the loop must not die
+                log.exception("alerts: the check failed")
 
 
 async def _run_turn(rt: Runtime, caller: Caller, turn: TurnState, message: str, on_event) -> ChatResponse:
@@ -153,6 +190,7 @@ async def _run_turn(rt: Runtime, caller: Caller, turn: TurnState, message: str, 
     if rt.limits.cache_ttl_s > 0 and turn.history is None and not memory.facts and cacheable_question(message):
         ck = cache_key(message, customer.region, customer.language, rt.corpus_version)
         hit = await rt.store.cache_get(ck)
+        METRICS.cache.labels("hit" if hit is not None else "miss").inc()
         if hit is not None:
             return await _cached_turn(rt, caller, sid, message, hit, ck, on_event)
 
@@ -165,10 +203,11 @@ async def _run_turn(rt: Runtime, caller: Caller, turn: TurnState, message: str, 
 
     async def confirm(question: str, args: dict):
         """The person is not at hand inside the request: the action waits for the confirm endpoint."""
-        a = await rt.store.add_action(cid, sid, agent.ctx.action, args, question)
+        a = await rt.store.add_action(cid, sid, agent.ctx.action, args, question, trace_id=current_trace_id())
         out = PendingActionOut(action_id=a["action_id"], tool=a["tool"], question=question,
                                expires_at=a["expires_at"])
         pending.append(out)
+        METRICS.actions.labels(a["tool"], "proposed").inc()
         if on_event:
             await on_event({"type": "pending_action", **out.model_dump()})
         return PENDING
@@ -177,9 +216,13 @@ async def _run_turn(rt: Runtime, caller: Caller, turn: TurnState, message: str, 
     # the orders server for this customer: in-process, the same MCP protocol as over stdio
     async with OrdersMCP(cid, server=build_server(cid, rt.orders_db)) as mcp:
         agent.registry = ToolRegistry(rt.tools + mcp.tools())
-        res = await agent.ask(message)
+        res = await agent.ask(message, trace_id=current_trace_id())
     await rt.store.save_session(sid, cid, agent.history)
     await rt.store.add_spend(caller.key_id, res.cost_usd, res.input_tokens + res.output_tokens)
+    METRICS.observe_turn(res.trace, cached=False)
+    log.info("turn %s", res.stop, extra={"fields": {
+        "event": "turn", "session": sid, "stop": res.stop, "steps": res.steps, "tools": len(res.tool_calls),
+        "cost_usd": round(res.cost_usd, 6), "seconds": res.seconds, "cached": False, "pending": len(pending)}})
     if ck and not pending and cacheable_result(res):
         await rt.store.cache_set(ck, {"answer": res.text, "tool_calls": res.tool_calls,
                                       "checked": agent.history.turns[-1].checked, "trace_id": res.trace["trace_id"]},
@@ -191,7 +234,7 @@ async def _run_turn(rt: Runtime, caller: Caller, turn: TurnState, message: str, 
 
 
 async def _cached_turn(rt, caller, sid, message, hit, ck, on_event) -> ChatResponse:
-    trace_id = uuid.uuid4().hex[:16]
+    trace_id = current_trace_id() or new_trace_id()
     history = History()
     history.turns = [Turn(message, hit["answer"], checked=hit.get("checked", []))]
     await rt.store.save_session(sid, caller.customer_id, history)       # the conversation goes on from here
@@ -201,6 +244,9 @@ async def _cached_turn(rt, caller, sid, message, hit, ck, on_event) -> ChatRespo
                      "customer": caller.customer_id, "question": message, "answer": hit["answer"], "stop": "final",
                      "cache": {"hit": True, "key": ck, "first_trace_id": hit.get("trace_id")}, "cost_usd": 0.0,
                      "steps": 0, "tool_calls": [], "events": []})
+    METRICS.observe_turn({"stop": "final", "seconds": 0.0}, cached=True)
+    log.info("turn final", extra={"fields": {"event": "turn", "session": sid, "stop": "final", "steps": 0, "tools": 0,
+                                             "cost_usd": 0.0, "seconds": 0.0, "cached": True, "pending": 0}})
     return ChatResponse(session_id=sid, trace_id=trace_id, answer=hit["answer"], stop="final",
                         tool_calls=[ToolCall(name=c["name"], ok=c["ok"], error=c["error"]) for c in hit["tool_calls"]],
                         cost_usd=0.0, input_tokens=0, output_tokens=0, seconds=0.0, cached=True)
@@ -212,6 +258,7 @@ def sse(event: dict) -> str:
 
 async def stream_turn(rt: Runtime, caller: Caller, turn: TurnState, message: str):
     queue: asyncio.Queue = asyncio.Queue()
+    started, first_text = time.perf_counter(), True
 
     async def work():
         try:
@@ -219,15 +266,19 @@ async def stream_turn(rt: Runtime, caller: Caller, turn: TurnState, message: str
             await queue.put({"type": "done", **resp.model_dump()})
         except Exception:     # noqa: BLE001 - the stream ends with an error event, not a broken connection
             log.exception("stream failed")
-            await queue.put({"type": "error", "error": "internal_error", "message": "the request failed"})
+            await queue.put({"type": "error", "error": "internal_error", "message": "the request failed",
+                             "trace_id": current_trace_id()})
         finally:
             await queue.put(None)
 
     # If the client goes away, the turn still finishes (it is bounded by the request's own limits): its cost is
     # counted against the key's budget and the answer is kept in the conversation.
     task = asyncio.create_task(work())
-    yield sse({"type": "start", "session_id": turn.session_id})
+    yield sse({"type": "start", "session_id": turn.session_id, "trace_id": current_trace_id()})
     while (event := await queue.get()) is not None:
+        if first_text and event["type"] == "text":
+            METRICS.first_text.observe(time.perf_counter() - started)
+            first_text = False
         yield sse(event)
     await task
 
@@ -249,31 +300,62 @@ def create_app(load_runtime: bool = True, api_keys: dict[str, str] | None = None
             if not app.state.api_keys:
                 log.warning("API_KEYS is empty: every /v1 request will be refused")
             app.state.runtime = rt
+        loop = asyncio.create_task(alert_loop(app)) if load_runtime else None
         try:
             yield
         finally:
+            if loop is not None:
+                loop.cancel()
             if app.state.runtime is not None:
                 await app.state.runtime.close()
 
     app = FastAPI(title="ElectroStore support agent", version="1.0", lifespan=lifespan,
                   description=__doc__, responses={401: {"model": ErrorOut}, 429: {"model": ErrorOut}})
     app.state.api_keys = api_keys or {}
+    app.add_middleware(TraceMiddleware)
 
     @app.exception_handler(ApiError)
     async def api_error(request: Request, e: ApiError):
-        return JSONResponse({"error": e.error, "message": e.message}, status_code=e.status, headers=e.headers)
+        METRICS.api_errors.labels(e.error).inc()
+        return JSONResponse({"error": e.error, "message": e.message, "trace_id": current_trace_id()},
+                            status_code=e.status, headers=e.headers)
 
     @app.exception_handler(RedisError)
     async def storage_error(request: Request, e: RedisError):
         log.error("redis: %s", e)
+        METRICS.api_errors.labels("storage_unavailable").inc()
         return JSONResponse({"error": "storage_unavailable", "message": "the service cannot keep conversations "
-                                                                        "right now; try again later"},
+                                                                        "right now; try again later",
+                             "trace_id": current_trace_id()},
                             status_code=503, headers={"Retry-After": "30"})
 
     @app.exception_handler(Exception)
     async def internal_error(request: Request, e: Exception):
         log.exception("unhandled error")
-        return JSONResponse({"error": "internal_error", "message": "the request failed"}, status_code=500)
+        METRICS.api_errors.labels("internal_error").inc()
+        tid = current_trace_id()   # this handler is outside the middleware: the header is set here
+        return JSONResponse({"error": "internal_error", "message": "the request failed", "trace_id": tid},
+                            status_code=500, headers={TRACE_HEADER: tid} if tid else None)
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics(rt: Runtime = Depends(get_runtime)):
+        """No API key: like /health, it is for the operator's scraper; the port is bound to 127.0.0.1
+        (compose.yaml). It holds counts and times only, nothing about a customer."""
+        await check_alerts(rt)
+        try:
+            body = await METRICS.render(rt.store, rt.jobs, rt.limits)
+        except RedisError as e:                 # the process's own metrics are still worth having
+            log.error("metrics: redis: %s", e)
+            body = await METRICS.render() + b"# Redis unavailable: the worker's jobs and the budgets are missing\n"
+        return Response(body, media_type=METRICS_TYPE)
+
+    @app.get("/alerts")
+    async def alerts(rt: Runtime = Depends(get_runtime)):
+        """The alert rules (src/api/alerts.yaml) with their values now. No API key, like /metrics: it is for the
+        operator, and it holds no customer data."""
+        await check_alerts(rt)
+        status = rt.alerts.status()
+        return {"firing": [a["alert"] for a in status if a["state"] == "firing"], "alerts": status}
 
     @app.get("/health")
     async def health():
@@ -324,8 +406,13 @@ def create_app(load_runtime: bool = True, api_keys: dict[str, str] | None = None
         if res.ok and a["tool"] == "create_return_request":
             remember_return(LongTermMemory(cid, rt.memory_dir), res.data)
         write_trace(rt, {"type": "action", "time": dt.datetime.now().isoformat(timespec="seconds"),
+                         "trace_id": current_trace_id(), "proposed_in": a.get("trace_id"),
                          "action_id": action_id, "session": a["session_id"], "customer": cid,
                          "input": a["args"], "decision": "confirmed", **res.to_trace()})
+        METRICS.actions.labels(a["tool"], "done" if res.ok else "failed").inc()
+        log.info("action %s", "done" if res.ok else "failed", extra={"fields": {
+            "event": "action", "tool": a["tool"], "decision": "confirmed", "ok": res.ok, "error": res.error,
+            "proposed_in": a.get("trace_id")}})
         return ActionResult(action_id=action_id, status="done" if res.ok else "failed",
                             result=res.data if res.ok else None, error=res.error,
                             message=None if res.ok else res.content.split("\n")[0])
@@ -337,8 +424,12 @@ def create_app(load_runtime: bool = True, api_keys: dict[str, str] | None = None
         if a is None:
             raise ApiError(404, "action_not_found", "no such action waiting for confirmation")
         write_trace(rt, {"type": "action", "time": dt.datetime.now().isoformat(timespec="seconds"),
+                         "trace_id": current_trace_id(), "proposed_in": a.get("trace_id"),
                          "action_id": action_id, "session": a["session_id"], "customer": caller.customer_id,
                          "tool": a["tool"], "input": a["args"], "decision": "declined"})
+        METRICS.actions.labels(a["tool"], "declined").inc()
+        log.info("action declined", extra={"fields": {"event": "action", "tool": a["tool"], "decision": "declined",
+                                                      "proposed_in": a.get("trace_id")}})
         return ActionResult(action_id=action_id, status="declined")
 
     @app.post("/v1/sessions/{session_id}/handoff", status_code=202, response_model=JobOut,
@@ -354,7 +445,8 @@ def create_app(load_runtime: bool = True, api_keys: dict[str, str] | None = None
         await rt.store.r.set(JOB_OWNER.format(job_id), caller.customer_id, ex=2 * 24 * 3600)
         await rt.jobs.enqueue_job("handoff", session_id, caller.customer_id, caller.key_id,
                                   mask_text(body.reason) if body and body.reason else None,
-                                  _job_id=job_id)   # None if it is already there
+                                  trace_id=current_trace_id(), _job_id=job_id)   # None if it is already there
+        log.info("handoff queued", extra={"fields": {"event": "handoff", "job_id": job_id, "session": session_id}})
         return JobOut(job_id=job_id, status="queued", status_url=f"/v1/jobs/{job_id}")
 
     @app.get("/v1/jobs/{job_id}", response_model=JobOut, responses={404: {"model": ErrorOut}})

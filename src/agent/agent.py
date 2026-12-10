@@ -31,6 +31,7 @@ from typing import Any, Awaitable, Callable
 from src.guardrails import injection, output, pii
 
 from . import config as C
+from .faults import MODEL as FAULT_MODEL
 from .memory import History, LongTermMemory, Turn, checked_line, checked_text, estimate_tokens, summarize
 from .tools import Context, ToolRegistry
 
@@ -160,6 +161,8 @@ class Agent:
             kwargs["tool_choice"] = {"type": "none"}
         if self.effort:
             kwargs["output_config"] = {"effort": self.effort}
+        if self.ctx.faults:          # FAULTS=model=error: the call fails before it is sent (src/agent/faults.py)
+            await self.ctx.faults.before(FAULT_MODEL, timeout)
         if self.on_event is None:
             return await asyncio.wait_for(self.client.messages.create(**kwargs), timeout)
 
@@ -178,14 +181,16 @@ class Agent:
         if self.on_event is not None:
             await self.on_event(event)
 
-    async def ask(self, text: str) -> Result:
+    async def ask(self, text: str, trace_id: str | None = None) -> Result:
         if self.client is None:
             self.client = make_client()
         # personal data in the customer's message is replaced by labels before anything else sees it: the model, the
         # history (kept in Redis by the API), memory, traces (src/guardrails/pii.py)
         text, pii_found = pii.mask(text)
         lim = self.limits
-        trace_id = uuid.uuid4().hex[:16]   # one request: the API returns it, the trace is found by it
+        # one request: the API passes the id of the HTTP request (src/api/tracing.py) and returns it; the trace is
+        # found by it
+        trace_id = trace_id or uuid.uuid4().hex[:16]
         started = time.perf_counter()
         spent_before_tools = self.ctx.spent_usd
         events: list[dict] = []

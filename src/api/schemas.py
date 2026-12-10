@@ -61,6 +61,7 @@ class ActionResult(BaseModel):
 class ErrorOut(BaseModel):
     error: str
     message: str
+    trace_id: str | None = Field(default=None, description="the request's id, also in the X-Trace-Id header")
 
 
 class HandoffRequest(BaseModel):
