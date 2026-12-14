@@ -29,6 +29,18 @@ DAILY_TOKENS = int(os.getenv("DAILY_TOKENS", "1000000"))             # input + o
 CACHE_TTL_S = int(os.getenv("CACHE_TTL_S", str(24 * 3600)))
 
 API_KEY_HEADER = "X-API-Key"
+OPERATOR_KEY_HEADER = "X-Operator-Key"
+
+
+def operator_keys_from_env(value: str | None = None) -> list[str]:
+    """OPERATOR_KEYS="key1,key2": the keys of the store's operators, who read the handed-off tickets (the customers'
+    conversations). Separate from API_KEYS: a customer's key never opens them. Empty: nobody can read them."""
+    if value is None:
+        value = os.getenv("OPERATOR_KEYS", "")
+    keys = [k.strip() for k in value.split(",") if k.strip()]
+    if any(len(k) < 16 for k in keys):
+        raise ValueError("OPERATOR_KEYS: every key must have at least 16 characters")
+    return keys
 
 
 def api_keys_from_env(value: str | None = None) -> dict[str, str]:

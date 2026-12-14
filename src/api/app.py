@@ -9,6 +9,7 @@
     GET  /metrics                        the service's metrics, Prometheus text format (src/api/metrics.py)
     GET  /alerts                         the alert rules and which of them fire now (src/api/alerts.py)
     GET  /v1/me                          which customer this API key signs in as (for the demo page)
+    GET  /v1/operator/tickets            the operators' queue of handed-off tickets (X-Operator-Key, not a customer's)
     GET  /demo                           a demo page: the customer's chat and the operator's panel (src/api/static/)
     GET  /health                         the process is up
     GET  /ready                          the models are loaded and Redis answers
@@ -34,7 +35,7 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-from fastapi import Depends, FastAPI, Header, Path, Request
+from fastapi import Depends, FastAPI, Header, Path, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from redis.exceptions import RedisError
 
@@ -49,6 +50,7 @@ from src.mcp_server.server import build_server
 from . import config as C
 from .alerts import EVAL_EVERY_S
 from .cache import cache_key, cacheable_question, cacheable_result
+from .handoff import latest_tickets
 from .metrics import CONTENT_TYPE as METRICS_TYPE
 from .metrics import METRICS
 from .schemas import (ActionResult, ChatRequest, ChatResponse, ErrorOut, HandoffRequest, JobOut, PendingActionOut,
@@ -105,6 +107,24 @@ async def current_caller(x_api_key: str | None = Header(default=None, alias=C.AP
         raise ApiError(429, "rate_limited", f"more than {rt.limits.rate_per_min} requests a minute",
                        headers={"Retry-After": str(retry)})
     return caller
+
+
+async def current_operator(request: Request,
+                           x_operator_key: str | None = Header(default=None, alias=C.OPERATOR_KEY_HEADER),
+                           rt: Runtime = Depends(get_runtime)) -> str:
+    """An operator of the store (OPERATOR_KEYS), not a customer: a customer's API key is refused here."""
+    ok = False
+    if x_operator_key:
+        for key in request.app.state.operator_keys:      # constant-time comparison of every key
+            ok |= hmac.compare_digest(key.encode(), x_operator_key.encode())
+    if not ok:
+        raise ApiError(401, "unauthorized", f"a valid {C.OPERATOR_KEY_HEADER} header is required")
+    kid = key_id("operator:" + x_operator_key)
+    allowed, retry = await rt.store.hit_rate(kid, rt.limits.rate_per_min)
+    if not allowed:
+        raise ApiError(429, "rate_limited", f"more than {rt.limits.rate_per_min} requests a minute",
+                       headers={"Retry-After": str(retry)})
+    return kid
 
 
 async def within_budget(caller: Caller = Depends(current_caller), rt: Runtime = Depends(get_runtime)) -> Caller:
@@ -287,7 +307,8 @@ async def stream_turn(rt: Runtime, caller: Caller, turn: TurnState, message: str
 
 
 # ---------------------------------------------------------------- the app
-def create_app(load_runtime: bool = True, api_keys: dict[str, str] | None = None) -> FastAPI:
+def create_app(load_runtime: bool = True, api_keys: dict[str, str] | None = None,
+               operator_keys: list[str] | None = None) -> FastAPI:
     """load_runtime=False: no model client, Redis or models are loaded (tests set get_runtime via
     dependency_overrides)."""
 
@@ -297,6 +318,7 @@ def create_app(load_runtime: bool = True, api_keys: dict[str, str] | None = None
         mask_logs("uvicorn", "uvicorn.error", "uvicorn.access", "support_api")   # no personal data in the log
         if load_runtime:
             app.state.api_keys = C.api_keys_from_env() if api_keys is None else api_keys
+            app.state.operator_keys = C.operator_keys_from_env() if operator_keys is None else operator_keys
             rt = await build_runtime()
             for customer in set(app.state.api_keys.values()):
                 customer_profile(customer, rt.orders_db)          # fails at startup on an unknown customer
@@ -315,6 +337,7 @@ def create_app(load_runtime: bool = True, api_keys: dict[str, str] | None = None
     app = FastAPI(title="ElectroStore support agent", version="1.0", lifespan=lifespan,
                   description=__doc__, responses={401: {"model": ErrorOut}, 429: {"model": ErrorOut}})
     app.state.api_keys = api_keys or {}
+    app.state.operator_keys = operator_keys or []
     app.add_middleware(TraceMiddleware)
 
     @app.exception_handler(ApiError)
@@ -372,6 +395,13 @@ def create_app(load_runtime: bool = True, api_keys: dict[str, str] | None = None
         """Which customer this key signs in as: the demo page shows it next to the chat."""
         c = customer_profile(caller.customer_id, rt.orders_db)
         return {"customer_id": c.customer_id, "region": c.region, "language": c.language}
+
+    @app.get("/v1/operator/tickets")
+    async def operator_tickets(limit: int = Query(20, ge=1, le=100), _: str = Depends(current_operator),
+                               rt: Runtime = Depends(get_runtime)):
+        """The operators' queue, newest first: each handed-off conversation with block 1's fields. Needs an
+        operator's key (OPERATOR_KEYS), never a customer's: the tickets hold the customers' own words."""
+        return await latest_tickets(rt.store, limit)
 
     @app.get("/health")
     async def health():

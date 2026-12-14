@@ -62,6 +62,7 @@ earlier one:
 | `results/answers/v1_2` | prompt v1, all 39 questions: the baseline of step 4 |
 | `results/answers/v2-prompt`, `v2-lang`, `v2-faq`, `v2-translation`, `v2-outdated-faq` | one fix added at a time |
 | `results/answers/v2-threshold` | the final configuration (also `evals/baseline.json`) |
+| `results/answers/final_run`, `results/retrieval/final_run` | the final run of the submitted code: block 2's CI evaluation, all gates passed ([REPORT.md](../REPORT.md#9-final-run-2026-12-14)) |
 | `results/judge/calibration_v1`, `calibration_v2`, `holdout_v2` | the judge against the human labels |
 | `results/baseline_faq/v1` | the same 39 questions shown to a plain search with no model (BM25; our search + threshold), the best passage scored as the answer with the same checks: `python -m src.rag.faq_baseline`, see [REPORT.md](../REPORT.md#8-compared-with-a-plain-faq-search) |
 
@@ -96,4 +97,6 @@ with the current checks, from its traces, without model calls. Each run writes a
 | `v3-memfix` | the multi-turn tasks after the memory fix |
 | `final` | the final code; cut short by the API's workspace spend limit (15 task runs got `model_error`) |
 | **`final_2`** | **the final run: 36 tasks x 3, 0.981** |
+| `rerank10` | after block 4's optimisation (10 reranker candidates): 0.963 |
+| `final_run` | the final run of the submitted code (block 4 done): 0.972 ([REPORT.md](../REPORT.md#9-final-run-2026-12-14)) |
 | `<run>-rescored`, `-rescored_2`, `-rescored_3` | saved runs checked again after a check was added or sharpened (a19's invented number, a33's self-corrections); the last one of each run is current |

@@ -6,8 +6,10 @@
 <title>ElectroStore: підтримка (демо)</title>
 <!--
   The demo page of the support service (GET /demo). It calls the same endpoints as any client: /v1/me, /v1/chat/stream,
-  /v1/actions/{id}/confirm|decline, /v1/sessions/{id}/handoff, /v1/jobs/{id}, and the operator's /alerts and /metrics.
-  API keys are typed in by the person showing it and kept in this browser tab only (sessionStorage); the page holds
+  /v1/actions/{id}/confirm|decline, /v1/sessions/{id}/handoff, /v1/jobs/{id}, and the operator's /alerts, /metrics and
+  /v1/operator/tickets (with an operator's key, X-Operator-Key).
+  API keys (and the operator's key) are typed in by the person showing it and kept in this browser tab only
+  (sessionStorage); the page holds
   none. Everything the service returns is put on the page as text (textContent), never as HTML.
 -->
 <style>
@@ -63,6 +65,14 @@
   h3 { font-size:13px; margin:0 0 6px; color:var(--muted); font-weight:600; text-transform:uppercase;
        letter-spacing:.03em; }
   .small { font-size:12px; }
+  .ticket { border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:13px; display:flex;
+            flex-direction:column; gap:4px; }
+  .ticket .head { display:flex; justify-content:space-between; gap:8px; }
+  .ticket .chips { display:flex; flex-wrap:wrap; gap:4px; font-size:12px; }
+  .ticket details { font-size:12px; color:var(--muted); }
+  .ticket details p { margin:4px 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .opkey { display:flex; gap:6px; }
+  .opkey input { flex:1; min-width:0; }
   a { color:var(--accent); }
 </style>
 </head>
@@ -98,8 +108,15 @@
       <div><h3>Алерти</h3><div id="alerts" class="muted">…</div></div>
       <div><h3>Метрики процесу</h3><div class="tiles" id="tiles"></div></div>
       <div><h3>Помилки</h3><div id="errors" class="small muted">…</div></div>
-      <div class="small muted">Сирі дані: <a href="/metrics" target="_blank">/metrics</a> ·
-        <a href="/alerts" target="_blank">/alerts</a> · <a href="/docs" target="_blank">/docs</a></div>
+      <div><h3>Черга операторів</h3>
+        <div class="opkey"><input id="opKey" type="password" placeholder="ключ оператора (OPERATOR_KEYS)" autocomplete="off">
+          <button id="addOpKey">Увійти</button><button id="opLogout" style="display:none;">Вийти</button></div>
+        <div id="tickets" class="small muted" style="margin-top:8px;">Тікети з розмовами клієнтів бачить лише оператор: потрібен його ключ, не ключ клієнта.</div>
+      </div>
+      <div class="small muted">Для моніторингу:
+        <a href="/metrics" target="_blank" title="Лічильники сервісу у форматі Prometheus: запити, помилки, витрати, кеш, затримки, передачі оператору. Звідси беруться плитки цієї панелі.">метрики (/metrics)</a> ·
+        <a href="/alerts" target="_blank" title="Чотири правила сповіщень: чи спрацювало зараз, поріг, кого кликати і що робити черговому. Порожній список firing — все гаразд.">сповіщення (/alerts)</a> ·
+        <a href="/docs" target="_blank" title="Документація API (Swagger): усі адреси сервісу, що вони приймають і повертають; запит можна надіслати прямо з браузера.">документація API (/docs)</a></div>
     </div>
   </section>
 </main>
@@ -355,7 +372,56 @@ async function refreshOps() {
   }
 }
 
-renderKeys(); if (keys.length) $("who").value = "0"; newChat(); refreshOps(); setInterval(refreshOps, 5000);
+// ------------------------------------------------------------------ the operators' queue
+const OP_STORE = "es-demo-operator-key";
+const FIELDS = [["category", "категорія"], ["priority", "пріоритет"], ["sentiment", "настрій"],
+                ["requested_action", "хоче"], ["needs_human", "потрібна людина"], ["order_id", "замовлення"]];
+const TICKETS_INTRO = $("tickets").textContent;
+function renderOpLogin() {          // signed in: only "Вийти"; signed out: the key field and "Увійти"
+  const on = !!sessionStorage.getItem(OP_STORE);
+  $("opKey").style.display = on ? "none" : "";
+  $("addOpKey").style.display = on ? "none" : "";
+  $("opLogout").style.display = on ? "" : "none";
+}
+$("addOpKey").onclick = () => {
+  const key = $("opKey").value.trim(); if (!key) return;
+  sessionStorage.setItem(OP_STORE, key); $("opKey").value = ""; renderOpLogin(); refreshTickets();
+};
+$("opKey").onkeydown = (e) => { if (e.key === "Enter") $("addOpKey").onclick(); };
+$("opLogout").onclick = () => {
+  sessionStorage.removeItem(OP_STORE); renderOpLogin(); $("tickets").textContent = TICKETS_INTRO;
+};
+async function refreshTickets() {
+  const key = sessionStorage.getItem(OP_STORE); if (!key) return;
+  const box = $("tickets");
+  const r = await fetch("/v1/operator/tickets?limit=10", { headers: { "X-Operator-Key": key } });
+  if (!sessionStorage.getItem(OP_STORE)) return;                // signed out while the request was on its way
+  if (r.status === 401) { sessionStorage.removeItem(OP_STORE); renderOpLogin(); box.textContent = "Ключ оператора не прийнято."; return; }
+  if (!r.ok) { box.textContent = `Черга недоступна (${r.status}).`; return; }
+  const j = await r.json();
+  const open = new Set([...box.querySelectorAll("details[open]")].map((d) => d.dataset.id));   // keep what is unfolded
+  box.textContent = "";
+  box.appendChild(el("div", "", `Чекають: ${j.waiting}. Нові зверху.`));
+  for (const t of j.tickets) {
+    const f = t.extraction || {}, card = el("div", "ticket");
+    const head = el("div", "head");
+    head.append(el("b", "", `${t.customer_id} · ${(t.created_at || "").replace("T", " ").slice(0, 16)}`),
+                el("span", "muted", t.ticket_id));
+    const chips = el("div", "chips");
+    for (const [k, label] of FIELDS) if (f[k] !== undefined && f[k] !== null)
+      chips.append(chip(`${label}: ${f[k] === true ? "так" : f[k] === false ? "ні" : f[k]}`,
+                        k === "priority" && ["high", "urgent"].includes(f[k]) ? "bad" : ""));
+    card.append(head, chips);
+    if (f.summary) card.append(el("div", "", f.summary));
+    if (t.reason) card.append(el("div", "muted", "Причина передачі: " + t.reason));
+    const det = el("details"); det.dataset.id = t.ticket_id; det.open = open.has(t.ticket_id); det.append(el("summary", "", `Розмова (${(t.conversation || []).length} реплік)`));
+    for (const turn of t.conversation || []) det.append(el("p", "", "Клієнт: " + turn.customer), el("p", "", "Агент: " + turn.agent));
+    card.append(det); box.appendChild(card);
+  }
+}
+
+renderKeys(); if (keys.length) $("who").value = "0"; newChat(); refreshOps(); renderOpLogin(); refreshTickets();
+setInterval(() => { refreshOps(); refreshTickets(); }, 5000);
 </script>
 </body>
 </html>

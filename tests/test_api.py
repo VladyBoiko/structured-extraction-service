@@ -23,6 +23,7 @@ from src.api.store import Store, key_id  # noqa: E402
 from src.mcp_server import db as D  # noqa: E402
 
 KEY_C01, KEY_C02 = "test-key-c01-0123456789", "test-key-c02-0123456789"
+KEY_OPERATOR = "test-operator-key-0123456789"
 H1, H2 = {"X-API-Key": KEY_C01}, {"X-API-Key": KEY_C02}
 
 
@@ -113,7 +114,7 @@ def restarted_runtime(env):
 
 
 def make_app(rt):
-    app = create_app(load_runtime=False, api_keys={KEY_C01: "c01", KEY_C02: "c02"})
+    app = create_app(load_runtime=False, api_keys={KEY_C01: "c01", KEY_C02: "c02"}, operator_keys=[KEY_OPERATOR])
     app.dependency_overrides[get_runtime] = lambda: rt
     return app
 
@@ -534,6 +535,53 @@ def test_handoff_answers_202_at_once_and_the_worker_makes_the_ticket(env):
     assert queue == [job["job_id"]]
     usd, tokens = env.client.portal.call(env.rt.store.spent_today, key_id(KEY_C01))
     assert tokens == 2 * 1100 + 3200                                 # two chat turns + the extraction
+
+
+OP = {"X-Operator-Key": KEY_OPERATOR}
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-Operator-Key": KEY_C01}, {"X-API-Key": KEY_C01},
+                                     {"X-Operator-Key": "wrong-operator-key-000000"}])
+def test_the_operators_queue_needs_an_operators_key_not_a_customers(env, headers):
+    r = env.client.get("/v1/operator/tickets", headers=headers)
+    assert r.status_code == 401 and r.json()["error"] == "unauthorized"
+
+
+def test_an_operator_sees_the_handed_off_tickets_newest_first(env):
+    assert env.client.get("/v1/operator/tickets", headers=OP).json() == {"waiting": 0, "tickets": []}
+    first, second = conversation(env), conversation(env, headers=H2)
+    j1 = env.client.post(f"/v1/sessions/{first}/handoff", json={"reason": "asked for a person"}, headers=H1).json()
+    run_worker(env, Extractor(TICKET))
+    j2 = env.client.post(f"/v1/sessions/{second}/handoff", headers=H2).json()
+    run_worker(env, Extractor({**TICKET, "priority": "high"}))
+    got = env.client.get("/v1/operator/tickets", headers=OP).json()
+    assert got["waiting"] == 2
+    assert [t["ticket_id"] for t in got["tickets"]] == [j2["job_id"], j1["job_id"]]
+    newest, older = got["tickets"]
+    assert newest["customer_id"] == "c02" and newest["extraction"]["priority"] == "high"
+    assert older["reason"] == "asked for a person" and older["conversation"][1]["customer"] == "Покличте людину, будь ласка"
+    one = env.client.get("/v1/operator/tickets?limit=1", headers=OP).json()
+    assert one["waiting"] == 2 and [t["ticket_id"] for t in one["tickets"]] == [j2["job_id"]]
+    assert env.client.get("/v1/operator/tickets?limit=0", headers=OP).status_code == 422
+
+
+def test_a_ticket_past_its_ttl_leaves_the_queue_and_the_count(env):
+    old = env.client.post(f"/v1/sessions/{conversation(env)}/handoff", headers=H1).json()
+    run_worker(env, Extractor(TICKET))
+    new = env.client.post(f"/v1/sessions/{conversation(env, headers=H2)}/handoff", headers=H2).json()
+    run_worker(env, Extractor(TICKET))
+    env.client.portal.call(env.rt.store.r.delete, f"es:ticket:{old['job_id']}")     # what the TTL does
+    got = env.client.get("/v1/operator/tickets", headers=OP).json()
+    assert got["waiting"] == 1 and [t["ticket_id"] for t in got["tickets"]] == [new["job_id"]]
+    assert env.client.portal.call(env.rt.store.r.lrange, "es:operator_queue", 0, -1) == [new["job_id"]]
+
+
+def test_operator_keys_from_the_environment():
+    from src.api.config import operator_keys_from_env
+    assert operator_keys_from_env("") == []
+    assert operator_keys_from_env(" a" + "x" * 20 + " , " + "b" * 16) == ["a" + "x" * 20, "b" * 16]
+    with pytest.raises(ValueError):
+        operator_keys_from_env("short")
 
 
 def test_the_same_handoff_twice_is_one_job_and_one_ticket(env):
@@ -1280,9 +1328,9 @@ def test_the_demo_page_loads_without_a_key_and_holds_none(env):
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
     page = r.text
     for endpoint in ("/v1/me", "/v1/chat/stream", "/v1/actions/", "\"confirm\"", "\"decline\"", "/handoff", "/alerts",
-                     "/metrics"):
+                     "/metrics", "/v1/operator/tickets", "X-Operator-Key", "opLogout"):
         assert endpoint in page, endpoint
-    assert KEY_C01 not in page and KEY_C02 not in page and "sk-ant" not in page
+    assert KEY_C01 not in page and KEY_C02 not in page and KEY_OPERATOR not in page and "sk-ant" not in page
     assert "innerHTML" not in page and "insertAdjacentHTML" not in page   # the service's text goes in as text
     assert "localStorage" not in page                                        # keys live in the tab only
 
