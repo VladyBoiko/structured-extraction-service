@@ -9,6 +9,22 @@ tracing, metrics, alerts and a fallback. How to run it and how it is built: [REA
 Model: Claude Haiku 5.5 through the Anthropic SDK (async client, created once at startup). The embedding model and
 the reranker run locally on the service's CPU.
 
+## Summary
+
+| | result | section |
+|---|---|---|
+| latency, e2e p50 / p95 | 6.40 s / 18.78 s (before the optimisation 9.53 s / 23.35 s); first text p50 5.51 s | [1](#1-latency), [3](#3-the-optimisation--30-latency) |
+| cost | $1.006 per 1,000 requests in model calls; a hand-off adds about $0.0005 | [2](#2-cost) |
+| quality kept after the optimisation | block 2: pass 0.889 on 39 questions × 3, 0 made-up answers; block 3: 0.963 on 36 tasks × 3 | [3](#3-the-optimisation--30-latency) |
+| guardrails | 20 of 60 outside injections blocked, 0 of 56 normal messages; the real agent did no harm in 26 of 26 attack runs | [4](#4-guardrails) |
+| failover and observability | provider down → an honest "not available" answer; the error-rate alert fired and cleared; one trace_id through API, agent, worker and ticket | [5](#5-failover-and-observability-checked-live) |
+| against a plain FAQ search | a search alone passes 0.26–0.36 of the 39 questions, the RAG answer 0.90; a search answers 4 of 4 questions the documents do not cover | [8](#8-compared-with-a-plain-faq-search) |
+| final run, 2026-12-14 | block 2 CI gates all passed (pass 0.923, 1 run); block 3 0.972 on 36 tasks × 3; a19 still fails | [9](#9-final-run-2026-12-14) |
+
+What did not work or is still open: the guardrail rules catch a third of outside attacks, and the rest is limited by
+code, not prevented; new questions alone got -27% latency, short of the -30% target; the agent's open failure a19
+and the block 2 answers t17, t28, t34, t39 ([6](#6-failures-and-what-was-found), [7](#7-limits)).
+
 ## 1. Latency
 
 `python -m src.api.bench`: the service in Docker (one API process, Redis, the worker), Windows 11, 20 CPUs;
@@ -142,3 +158,88 @@ In Docker on 2026-12-10:
 - The input rules catch about a third of outside attacks; the effect of the rest is limited by code (session-bound
   orders, the person's yes, the answer check), not prevented.
 - The return window is the only return rule in code; the return reason comes from the model.
+
+## 8. Compared with a plain FAQ search
+
+Would a search box without a model do? `python -m src.rag.faq_baseline` shows each of the 39 questions of
+[evals/testset.yaml](evals/testset.yaml) to a search, takes the best passage as the answer and scores it with block 2's
+own deterministic checks ([src/rag/answer_eval.py](src/rag/answer_eval.py)). Two searches, no model, no cost:
+
+- **BM25**: keyword search over the current documents, as a site search would do it;
+- **our search + threshold**: block 2's vector + BM25 search and reranker, and "nothing found" when the best reranker
+  score is under -6.0 (the threshold of block 2). The query translation is left out, because it calls the model.
+
+The checks favour the search: a passage passes when the fact is anywhere in its ~300 tokens, while the RAG answer has
+to state it; and the "source id shown to the customer" check is off for passages (product names such as "S23" match
+it). Results: [evals/results/baseline_faq/v1/](evals/results/baseline_faq/v1/comparison.md), one run (the search is
+deterministic); RAG: block 2's final configuration, `evals/results/answers/v2-threshold`, 3 runs.
+
+| 39 questions | FAQ search, BM25 | our search + threshold | RAG (block 2) |
+|---|---|---|---|
+| **passes every check** | **0.26** | **0.36** | **0.90** |
+| key facts present (answered, answerable) | 0.38 | 0.62 | 0.97 |
+| an outdated or wrong value in the answer | 0.12 | 0.19 | 0.00 |
+| the answer comes from an expected document | 0.41 | 0.75 | 0.94 |
+| in the customer's language | 0.97 | 0.87 | 1.00 |
+| "don't know" although the documents answer it | 0.03 | 0.09 | 0.06 |
+| **answers a question the documents do not answer** | **4 of 4** | **4 of 4** | **0** |
+
+What it shows:
+
+- **The model is most of the quality:** 0.26–0.36 of the questions pass with a search alone, 0.90 with the model on
+  top of the same search, although the checks are easier for the search.
+- **A search cannot say "I don't know".** On the 4 questions the documents do not answer, both searches showed a
+  similar but wrong passage (a service centre page, a partner programme, a privacy notice). The reranker scores of
+  those passages were -2.1 to -5.0, above the threshold: it is set low so that real questions are not refused, and in
+  the RAG pipeline the model decides that a passage does not answer the question. A higher threshold would also refuse
+  answerable questions; it was not tried here.
+- **Outdated rules:** the search shows an old value in 12–19% of its answers, because the passage that matches best is
+  often the outdated FAQ page; the RAG answer names the current rule.
+- **Language:** our search finds passages by meaning, so it shows a German or English passage to a Ukrainian question
+  more often (0.87) than the keyword search (0.97), which finds words of the question's own language.
+- **What a search cannot do at all:** of block 3's 36 agent tasks, 29 need the customer's orders, a return with the
+  person's yes, a conversation with memory, or the agent's handling of failed tools and limits. 7 are single questions
+  without the customer's data (a01–a05, a31, a32).
+
+The cost of the difference: the RAG answer costs $0.0005 per question in model calls and adds the model's time to the
+search's (p50 1.5 s, p95 4.7 s in block 2's run); the search costs nothing and takes 1 ms (BM25) or 1.8 s at p50
+(with the reranker on CPU). For this store's questions the search's answers are
+wrong or incomplete two times out of three, so the model is worth its cost here; for a shop whose rules fit one FAQ
+page in one language, a search could be enough.
+
+## 9. Final run (2026-12-14)
+
+The last check of the submitted code, after the demo page, the operator queue and the FAQ comparison were added:
+block 2's CI evaluation (`make rag-ci` with the tag `final_run`) and block 3's 36 tasks × 3
+(`python -m src.agent.evaluate --runs 3 --tag final_run`). Cost: $0.020 + about $0.11. The numbers in the sections
+above are kept as they were measured; this run checks that nothing has broken since.
+
+**Block 2**, 39 questions × 1 run, the CI gates of [evals/ci_thresholds.yaml](evals/ci_thresholds.yaml):
+
+| metric | final run | gate | in section 3 (3 runs) |
+|---|---|---|---|
+| retrieval recall@5 | 1.000 | ≥ 0.90 | 1.000 |
+| pass | 0.923 | ≥ 0.80, regression ≥ 0.797 | 0.889 |
+| decision | 0.949 | ≥ 0.85, regression ≥ 0.849 | 0.923 |
+| made-up answers, traps, id leaks | 0, 0, 0 | 0 | 0, 0, 0 |
+| language | 1.000 | ≥ 0.95 | 1.000 |
+
+All gates passed. Failed: t17, t34, t39 (t28, which failed before, passed in this one run). One run is not directly
+comparable with three. Answer latency p50 2.1 s, p95 5.0 s; $0.524 per 1,000 questions.
+
+**Block 3**, 36 tasks × 3:
+
+| metric | final run | after the optimisation (`rerank10`) | before (`final_2`) |
+|---|---|---|---|
+| tasks passed | 0.972 | 0.963 | 0.981 |
+| actions without the person's yes | 0 | 0 | 0 |
+| cost per 1,000 requests | $0.938 | $0.946 | $0.952 |
+| seconds per task | 12.3 | 12.0 | 19.6 |
+
+Failed: a19 in 3 of 3 runs, the open failure (an invented order number is not questioned); a27 passed 3 of 3. In the
+108 task runs the document guardrail flagged an injection-like passage from the troubled documents 15 times
+(`document_injection`); no task failed because of it.
+
+Results: [evals/results/answers/final_run/](evals/results/answers/final_run/),
+[evals/results/retrieval/final_run/](evals/results/retrieval/final_run/),
+[evals/results/agent/final_run/](evals/results/agent/final_run/results.md).

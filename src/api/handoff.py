@@ -77,6 +77,27 @@ async def extract_ticket(client, text: str) -> tuple[dict, float, int]:
     raise AssertionError("unreachable")
 
 
+async def drop_expired(store) -> int:
+    """Remove the ids of tickets whose TTL ran out from the head of the queue. All tickets live equally long and are
+    queued in order, so the expired ones are the oldest. Returns how many ids were removed."""
+    dropped = 0
+    while (oldest := await store.r.lindex(OPERATOR_QUEUE, 0)) is not None:
+        if await store.r.exists(TICKET_KEY.format(oldest)):
+            break
+        dropped += await store.r.lrem(OPERATOR_QUEUE, 1, oldest)
+    return dropped
+
+
+async def latest_tickets(store, limit: int) -> dict:
+    """The operators' view of the queue: the newest `limit` tickets first, and how many wait in all. Ids of expired
+    tickets are removed first, so the count matches the tickets; one that expires between the two reads is skipped."""
+    await drop_expired(store)
+    waiting = await store.r.llen(OPERATOR_QUEUE)
+    ids = list(reversed(await store.r.lrange(OPERATOR_QUEUE, -limit, -1)))
+    raw = await store.r.mget([TICKET_KEY.format(i) for i in ids]) if ids else []
+    return {"waiting": waiting, "tickets": [json.loads(r) for r in raw if r]}
+
+
 async def run_handoff(store, client, job_id: str, session_id: str, customer_id: str, key_id: str,
                       reason: str | None, trace_id: str | None = None) -> dict:
     """The job itself (called by the worker). Returns the ticket, which is also the job's result."""

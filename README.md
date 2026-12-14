@@ -1,18 +1,104 @@
-# Structured Extraction Service
+# ElectroStore Support Agent
 
-Turns messy customer support tickets of an online electronics store into validated JSON and measures which model and prompt
-do it best. A cloud model (Claude Haiku 5.5) and a local model (Qwen2.5 3B via Ollama) run behind one interface and are
-compared on field accuracy, share of valid answers, latency and cost.
+A support assistant for customers of an online electronics store (ElectroStore, fictional). It answers questions about
+returns, warranty and delivery only from the store's documents, with sources and for the customer's country, in
+Ukrainian, German or English; looks up the signed-in customer's own orders and tracking; starts a return after the
+customer's "yes"; and, when the customer asks for a person, passes the conversation to an operator as a ready ticket.
+It runs as an HTTP service with per-customer keys, limits and budgets, guardrails, tracing, metrics, alerts and a
+fallback when the model provider is down.
 
-> **Block 2 of the course project**, a RAG system that answers support questions from the store's documents with sources,
-> lives in the same repository and runs separately: see [RAG over the support corpus](#rag-over-the-support-corpus-block-2).
-> None of its commands run the block 1 extraction.
-> **Block 3**, a support agent with tools, its own MCP server, memory and feedback, is described in
-> [Support agent](#support-agent-block-3) and reported in [REPORT_AGENT.md](REPORT_AGENT.md); how the project was
-> built with a coding agent is in [REFLECTION.md](REFLECTION.md), its instructions in [CLAUDE.md](CLAUDE.md).
-> **Block 4**, the agent as a hardened HTTP service (one command: `docker compose up --build`), is in
-> [The support service over HTTP](#the-support-service-over-http-block-4) and the sections after it; its report
-> (benchmark, cost, the optimisation, guardrail checks) is [REPORT.md](REPORT.md).
+Model: Claude Haiku 5.5. Search models (embeddings, reranker) run locally. Measured on its test sets: 0.963 of 36
+agent tasks, 0.889 of 39 document questions with 0 made-up answers, p50 6.4 s per answer, about $1 per 1,000 requests
+([REPORT.md](REPORT.md)).
+
+## Quick start
+
+```bash
+cp .env.example .env          # set ANTHROPIC_API_KEY, API_KEYS and OPERATOR_KEYS (see the comments in the file)
+docker compose up --build     # Redis, the API and the worker; the first start downloads ~5 GB of search models
+```
+
+Then open http://127.0.0.1:8000/demo: the customer's chat on one side, the operator's panel (metrics, alerts, the
+hand-off queue) on the other. The API is described at http://127.0.0.1:8000/docs and in
+[The support service over HTTP](#the-support-service-over-http-block-4). Offline tests: `python -m pytest -q`.
+
+## What is where
+
+The project was built in four course blocks; each one runs on its own and has its own report.
+
+| Block | What | Section | Report |
+|---|---|---|---|
+| 1 | structured extraction of support tickets: cloud vs local model; used by the service to turn a hand-off into a ticket | [Structured extraction of tickets](#structured-extraction-of-tickets-block-1) | [REPORT_EXTRACTION.md](REPORT_EXTRACTION.md) |
+| 2 | RAG over the store's 51 documents, evals and CI quality gates | [RAG over the support corpus](#rag-over-the-support-corpus-block-2) | [REPORT_RAG.md](REPORT_RAG.md) |
+| 3 | the agent: tools, its own MCP server, memory, feedback | [Support agent](#support-agent-block-3) | [REPORT_AGENT.md](REPORT_AGENT.md) |
+| 4 | the agent as an HTTP service: Redis, worker, guardrails, observability, fallback | [The support service over HTTP](#the-support-service-over-http-block-4) | [REPORT.md](REPORT.md) |
+
+How the project was built with a coding agent: [REFLECTION.md](REFLECTION.md); the agent's instructions:
+[CLAUDE.md](CLAUDE.md).
+
+## Why this product
+
+**The user** is a customer of an online electronics store that sells in Ukraine, Germany, Austria, Switzerland and
+other countries. They write to support in Ukrainian, German or English, often mixed, and want one of three things: a
+rule (can I return this, how long is the warranty, what does delivery cost), their own order (where is it, what did I
+buy), or an action (start a return). The store is fictional; its 51 documents and orders are synthetic but built like
+a real shop's: policies per country, laws, spec sheets, outdated FAQ pages left online.
+
+**The problem.** Most of these contacts repeat, and each one costs an operator's time:
+
+| | Public estimate | Source |
+|---|---|---|
+| delivery status and returns among e-commerce support queries | about half (30% + 21%) | Parcel Perform, citing eDesk ([glossary](https://www.parcelperform.com/glossary/customer-service)) |
+| cost of one contact, assisted (operator) vs self-service | median $13.50 vs $1.84 (2024) | Gartner ([abstract](https://www.gartner.com/en/documents/5164231)) |
+| customers who expect to reach support at any hour | 64% | CM.com survey, 7,078 people, 2022 ([page](https://www.cm.com/en-gb/speed-customer-service/)) |
+| customers who prefer a good answer to a fast one | 7 in 10 | the same survey |
+
+These are **assumptions** for this project, not the store's data: the figures come from vendors' and analysts' surveys
+that define the categories differently, and the store has no real traffic.
+
+**Why simpler tools are not enough.** An FAQ page or a keyword search can return a passage, but here the right answer
+depends on the customer's country (a return window differs between Ukraine and Germany), the document's date (outdated
+FAQ pages still contain old rules), and the language (a German law answers a Ukrainian question). A search cannot read
+the customer's orders, cannot start a return, and cannot say "the documents do not cover this" when its best passage is
+merely similar. How much the simpler tool loses is measured on the same questions in
+[Compared with a plain FAQ search](REPORT.md#8-compared-with-a-plain-faq-search): a search alone passes 0.26–0.36 of block 2's 39 questions, the RAG answer 0.90, and a search answers all 4 questions the documents do not cover.
+
+**What the service does.**
+- Answers rules only from the store's documents, for the customer's region, in their language, with sources; says it
+  does not know when the documents do not cover a question (block 2: 0 made-up answers on 39 questions × 3 runs).
+- Reads only the signed-in customer's orders and tracking; the key, not the model, decides whose data it sees.
+- Starts a return only after the customer's "yes", checked in code.
+- Hands a conversation to an operator when the customer asks for one (a button on the page, one API call): a
+  background worker turns it into a ticket with block 1's fields (category, priority, requested action) and puts it on
+  the operators' queue, so the operator does not have to read the whole chat first. The agent does not decide on its
+  own to hand a conversation over, and there is no operator desk beyond a list of the queue on the demo page.
+
+**What it costs, against the estimate above.** One agent turn costs about $0.001 in model calls ($1.006 per 1,000
+requests, [REPORT.md](REPORT.md)); a conversation of three turns about $0.003, a hand-off adds one extraction call.
+Even if only part of the repeated contacts end without an operator, each of them replaces a contact estimated at
+$13.50. Not counted: hosting, the operator's time on hand-offs, and keeping the documents up to date, which the
+answers depend on.
+
+**How success is measured.** Most of it is in `/metrics` already (see [Observability](#observability)):
+
+| Goal | Measure | Now |
+|---|---|---|
+| contacts that end without an operator | conversations without a hand-off (hand-offs: `support_jobs_total`) | the share needs real traffic |
+| no made-up rules | "don't know" when the documents have no answer; made-up answers on the test set | `support_doc_turns_total{found}`; block 2: 0 made-up answers |
+| correct answers | block 2 answers, block 3 tasks | pass 0.889 on 39 questions; 0.963 on 36 tasks ([REPORT.md](REPORT.md)) |
+| fast enough | time to the whole answer, p50 / p95 | 6.4 s / 18.8 s in the benchmark, Docker, one request at a time ([REPORT.md](REPORT.md)) |
+| cheap | model cost per 1,000 requests | $1.006 |
+
+**Limits.** The service does not take payments, change orders or decide disputed cases: those go to an operator.
+It knows only what is in the documents, so an outdated document gives an outdated answer. Answers take seconds, not
+milliseconds, because each one runs a search and one or more model calls.
+
+## Structured extraction of tickets (block 1)
+
+Turns messy customer support tickets into validated JSON and measures which model and prompt do it best. A cloud model
+(Claude Haiku 5.5) and a local model (Qwen2.5 3B via Ollama) run behind one interface and are compared on field
+accuracy, share of valid answers, latency and cost. The sections from [Input](#input) to
+[Project structure](#project-structure) describe this block; none of the later blocks' commands run it.
 
 ## Input
 
@@ -1005,7 +1091,7 @@ The block 3 agent behind FastAPI, with Redis and a background worker ([src/api/]
 ### Run
 
 ```bash
-cp .env.example .env          # set ANTHROPIC_API_KEY and API_KEYS ("<long random key>:<customer id>,...")
+cp .env.example .env          # set ANTHROPIC_API_KEY, API_KEYS ("<long random key>:<customer id>,...") and OPERATOR_KEYS
 docker compose up --build     # or: make up. Redis, the API on http://127.0.0.1:8000 (/docs), the worker
 ```
 
@@ -1020,7 +1106,9 @@ The first start downloads the search models (~5 GB) into `./.models` and builds 
 | `POST /v1/actions/{id}/confirm`, `/decline` | the customer's yes or no to an action the agent prepared (a return request) |
 | `POST /v1/sessions/{id}/handoff` | hand the conversation to a person: 202 with a job id |
 | `GET /v1/jobs/{id}` | the job's status and its ticket |
+| `GET /v1/operator/tickets` | the operators' queue, newest first, with the conversations: an operator's key (`X-Operator-Key`, `OPERATOR_KEYS`), never a customer's |
 | `GET /health`, `/ready`, `/metrics`, `/alerts` | for the operator, no API key |
+| `GET /demo` | a page for showing the service: the customer's chat and the operator's panel, keys typed in (kept in the browser tab only) |
 
 ### Example requests
 
@@ -1039,6 +1127,7 @@ curl -s -X POST http://127.0.0.1:8000/v1/actions/act_.../confirm -H "X-API-Key: 
 curl -s -X POST http://127.0.0.1:8000/v1/sessions/<session_id>/handoff -H "X-API-Key: $KEY" \
      -H "Content-Type: application/json" -d '{"reason": "хочу поговорити з людиною"}'
 curl -s http://127.0.0.1:8000/v1/jobs/<job_id> -H "X-API-Key: $KEY"
+curl -s "http://127.0.0.1:8000/v1/operator/tickets?limit=5" -H "X-Operator-Key: <a key from OPERATOR_KEYS>"
 ```
 
 Wrong input (an empty or too long message, a malformed id, an unknown field) is 422 with the reason, never 500.
@@ -1047,6 +1136,8 @@ Wrong input (an empty or too long message, a malformed id, an unknown field) is 
 
 - An API key is bound to one customer (`API_KEYS`): the key decides whose orders the agent sees; the model cannot
   choose another customer. Keys are compared in constant time and kept in Redis only as hashes.
+- The operators' queue holds the customers' own words, so it has its own keys (`OPERATOR_KEYS`): a customer's key is
+  refused there, and with no operator keys nobody can read it over HTTP.
 - Per key, in Redis: a rate limit (`INCR` and `EXPIRE` in one `MULTI`; past it 429 with `Retry-After`) and a daily
   budget in dollars and tokens (past it 429 until UTC midnight). Per request, the block 3 limits still hold: steps,
   tool calls, money and time.
@@ -1076,7 +1167,8 @@ the search settings, the region and the language: a new prompt, model or corpus 
 ### The background job: a queue, not BackgroundTasks
 
 `POST /v1/sessions/{id}/handoff` answers 202 at once; an arq worker ([src/api/worker.py](src/api/worker.py)), its own
-container, turns the conversation into a ticket with block 1's extraction and puts it on the operators' queue.
+container, turns the conversation into a ticket with block 1's extraction and puts it on the operators' queue
+(`GET /v1/operator/tickets` lists it for the operators; the demo page shows it in its operator panel).
 
 - **A restart of the API** loses nothing: the job is in Redis (with append-only persistence), not in the API process.
 - **A worker that dies in the middle**: the job is run again by the next worker, up to 3 tries; the ticket is queued
